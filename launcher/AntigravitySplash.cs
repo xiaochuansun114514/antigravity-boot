@@ -17,9 +17,8 @@ namespace AntigravityBoot
         public string htmlPath { get; set; }
         public string theme { get; set; }
         public bool sound { get; set; }
+        public bool followWindow { get; set; }
         public bool fullscreen { get; set; }
-        public int width { get; set; }
-        public int height { get; set; }
         public int launchDelayMs { get; set; }
         public int holdAfterReadyMs { get; set; }
         public int maxWaitMs { get; set; }
@@ -30,12 +29,191 @@ namespace AntigravityBoot
             htmlPath = "..\\..\\index.html";
             theme = "obsidian";
             sound = false;
+            followWindow = true;
             fullscreen = false;
-            width = 840;
-            height = 500;
-            launchDelayMs = 280;
+            launchDelayMs = 240;
             holdAfterReadyMs = 580;
             maxWaitMs = 8500;
+        }
+    }
+
+    public class SavedWindowBounds
+    {
+        public int x { get; set; }
+        public int y { get; set; }
+        public int width { get; set; }
+        public int height { get; set; }
+        public bool maximized { get; set; }
+    }
+
+    internal static class WindowTracker
+    {
+        private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+        public static string BoundsFilePath
+        {
+            get
+            {
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "AntigravityBootSplash",
+                    "last_bounds.json"
+                );
+            }
+        }
+
+        public static SavedWindowBounds FindTargetWindowBounds(string targetProcessName, int selfPid, IntPtr selfHandle)
+        {
+            if (string.IsNullOrWhiteSpace(targetProcessName)) return null;
+
+            HashSet<uint> targetPids = new HashSet<uint>();
+            try
+            {
+                Process[] procs = Process.GetProcessesByName(targetProcessName);
+                foreach (Process p in procs)
+                {
+                    try
+                    {
+                        if (p.Id != selfPid) targetPids.Add((uint)p.Id);
+                    }
+                    finally
+                    {
+                        p.Dispose();
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+
+            if (targetPids.Count == 0) return null;
+
+            SavedWindowBounds best = null;
+            long bestArea = 0;
+
+            EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                if (hWnd == selfHandle) return true;
+                if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (!targetPids.Contains(pid)) return true;
+
+                RECT r;
+                int hr = DwmGetWindowAttribute(hWnd, DWMWA_EXTENDED_FRAME_BOUNDS, out r, Marshal.SizeOf(typeof(RECT)));
+                if (hr != 0)
+                {
+                    if (!GetWindowRect(hWnd, out r)) return true;
+                }
+
+                int w = r.Right - r.Left;
+                int h = r.Bottom - r.Top;
+                if (w < 300 || h < 200) return true;
+
+                bool zoomed = IsZoomed(hWnd);
+                Rectangle rect = new Rectangle(r.Left, r.Top, w, h);
+                if (zoomed)
+                {
+                    Rectangle work = Screen.FromRectangle(rect).WorkingArea;
+                    rect = work;
+                }
+
+                long area = (long)rect.Width * rect.Height;
+                if (area > bestArea)
+                {
+                    bestArea = area;
+                    best = new SavedWindowBounds
+                    {
+                        x = rect.X,
+                        y = rect.Y,
+                        width = rect.Width,
+                        height = rect.Height,
+                        maximized = zoomed
+                    };
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            return best;
+        }
+
+        public static SavedWindowBounds LoadSavedBounds()
+        {
+            try
+            {
+                string path = BoundsFilePath;
+                if (!File.Exists(path)) return null;
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                SavedWindowBounds b = ser.Deserialize<SavedWindowBounds>(File.ReadAllText(path));
+                if (b == null || b.width < 300 || b.height < 200) return null;
+
+                // Ensure saved rect is still visible on a connected display
+                Rectangle rect = new Rectangle(b.x, b.y, b.width, b.height);
+                bool onAnyScreen = false;
+                foreach (Screen sc in Screen.AllScreens)
+                {
+                    Rectangle inter = Rectangle.Intersect(sc.WorkingArea, rect);
+                    if (inter.Width >= 200 && inter.Height >= 150)
+                    {
+                        onAnyScreen = true;
+                        break;
+                    }
+                }
+                return onAnyScreen ? b : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static void SaveBounds(SavedWindowBounds b)
+        {
+            if (b == null || b.width < 300 || b.height < 200) return;
+            try
+            {
+                string path = BoundsFilePath;
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                File.WriteAllText(path, ser.Serialize(b));
+            }
+            catch
+            {
+            }
         }
     }
 
@@ -52,23 +230,35 @@ namespace AntigravityBoot
         private readonly LauncherConfig _cfg;
         private readonly bool _previewOnly;
         private readonly string[] _forwardArgs;
+        private readonly string _targetProcessName;
+        private readonly int _selfPid;
+
         private readonly WebView2 _webView;
         private readonly Timer _fadeTimer;
         private readonly Timer _holdTimer;
         private readonly Timer _launchTimer;
         private readonly Timer _safetyTimer;
+        private readonly Timer _trackTimer;
 
         private bool _fadingIn;
         private bool _fadingOut;
         private bool _targetLaunched;
         private bool _dismissStarted;
         private double _fadeStep;
+        private bool _isSquaredFrame;
+        private SavedWindowBounds _lastApplied;
 
         public SplashForm(LauncherConfig cfg, bool previewOnly, string[] forwardArgs)
         {
             _cfg = cfg;
             _previewOnly = previewOnly;
             _forwardArgs = forwardArgs;
+            _selfPid = Process.GetCurrentProcess().Id;
+
+            string resolvedTarget = ResolveTargetExe(cfg.targetExe);
+            _targetProcessName = !string.IsNullOrWhiteSpace(resolvedTarget)
+                ? Path.GetFileNameWithoutExtension(resolvedTarget)
+                : "Antigravity";
 
             bool isLight = string.Equals(cfg.theme, "porcelain", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(cfg.theme, "monolineLight", StringComparison.OrdinalIgnoreCase)
@@ -77,30 +267,16 @@ namespace AntigravityBoot
 
             Text = "Antigravity";
             FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.CenterScreen;
+            StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
             TopMost = true;
             BackColor = bgColor;
             Opacity = 0.0;
             KeyPreview = true;
 
-            if (cfg.fullscreen)
-            {
-                Rectangle bounds = Screen.PrimaryScreen.Bounds;
-                StartPosition = FormStartPosition.Manual;
-                Location = bounds.Location;
-                Size = bounds.Size;
-            }
-            else
-            {
-                float dpiScale = GetDpiScale();
-                int w = Math.Max(480, (int)Math.Round(cfg.width * dpiScale));
-                int h = Math.Max(320, (int)Math.Round(cfg.height * dpiScale));
-                Rectangle work = Screen.PrimaryScreen.WorkingArea;
-                w = Math.Min(w, (int)(work.Width * 0.9));
-                h = Math.Min(h, (int)(work.Height * 0.9));
-                Size = new Size(w, h);
-            }
+            // Choose initial bounds dynamically: live Antigravity window -> last saved window -> active monitor working area
+            SavedWindowBounds initial = ComputeInitialBounds();
+            ApplyWindowBounds(initial, false);
 
             _webView = new WebView2();
             _webView.Dock = DockStyle.Fill;
@@ -136,37 +312,115 @@ namespace AntigravityBoot
                 BeginDismiss(true);
             };
 
+            _trackTimer = new Timer();
+            _trackTimer.Interval = 33;
+            _trackTimer.Tick += OnTrackTick;
+
             Load += OnFormLoad;
             KeyDown += OnFormKeyDown;
+            FormClosed += delegate
+            {
+                _trackTimer.Stop();
+                if (_lastApplied != null && !_cfg.fullscreen)
+                {
+                    WindowTracker.SaveBounds(_lastApplied);
+                }
+            };
         }
 
-        private float GetDpiScale()
+        private SavedWindowBounds ComputeInitialBounds()
         {
-            using (Graphics g = CreateGraphics())
+            if (_cfg.fullscreen)
             {
-                return g.DpiX / 96.0f;
+                Rectangle screen = Screen.FromPoint(Cursor.Position).Bounds;
+                return new SavedWindowBounds
+                {
+                    x = screen.X,
+                    y = screen.Y,
+                    width = screen.Width,
+                    height = screen.Height,
+                    maximized = true
+                };
+            }
+
+            if (_cfg.followWindow)
+            {
+                SavedWindowBounds live = WindowTracker.FindTargetWindowBounds(_targetProcessName, _selfPid, IntPtr.Zero);
+                if (live != null) return live;
+
+                SavedWindowBounds saved = WindowTracker.LoadSavedBounds();
+                if (saved != null) return saved;
+            }
+
+            Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
+            return new SavedWindowBounds
+            {
+                x = work.X,
+                y = work.Y,
+                width = work.Width,
+                height = work.Height,
+                maximized = true
+            };
+        }
+
+        private void ApplyWindowBounds(SavedWindowBounds b, bool updateDwm)
+        {
+            if (b == null) return;
+            bool changed = _lastApplied == null
+                || _lastApplied.x != b.x
+                || _lastApplied.y != b.y
+                || _lastApplied.width != b.width
+                || _lastApplied.height != b.height
+                || _lastApplied.maximized != b.maximized;
+
+            if (!changed) return;
+
+            _lastApplied = b;
+            Rectangle screenWork = Screen.FromRectangle(new Rectangle(b.x, b.y, b.width, b.height)).WorkingArea;
+            bool fillsScreen = b.maximized
+                || _cfg.fullscreen
+                || (b.width >= screenWork.Width - 4 && b.height >= screenWork.Height - 4);
+            _isSquaredFrame = fillsScreen;
+
+            SetBounds(b.x, b.y, b.width, b.height);
+            if (updateDwm && IsHandleCreated)
+            {
+                UpdateDwmFrameStyle();
             }
         }
 
-        protected override void OnHandleCreated(EventArgs e)
+        private void UpdateDwmFrameStyle()
         {
-            base.OnHandleCreated(e);
             try
             {
-                int corner = _cfg.fullscreen ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
+                int corner = _isSquaredFrame ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
                 DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
 
-                if (!_cfg.fullscreen)
+                if (!_isSquaredFrame)
                 {
                     bool isLight = BackColor == Color.White;
-                    // COLORREF is 0x00BBGGRR
                     int borderColor = isLight ? 0x00E2DCD8 : 0x00262220;
                     DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
                 }
             }
             catch
             {
-                // Older Windows 10 builds ignore DWMWA_WINDOW_CORNER_PREFERENCE gracefully
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            UpdateDwmFrameStyle();
+        }
+
+        private void OnTrackTick(object sender, EventArgs e)
+        {
+            if (!_cfg.followWindow || _cfg.fullscreen) return;
+            SavedWindowBounds live = WindowTracker.FindTargetWindowBounds(_targetProcessName, _selfPid, Handle);
+            if (live != null)
+            {
+                ApplyWindowBounds(live, true);
             }
         }
 
@@ -182,6 +436,10 @@ namespace AntigravityBoot
         private async void OnFormLoad(object sender, EventArgs e)
         {
             _safetyTimer.Start();
+            if (_cfg.followWindow && !_cfg.fullscreen)
+            {
+                _trackTimer.Start();
+            }
 
             try
             {
@@ -221,7 +479,6 @@ namespace AntigravityBoot
             }
             catch
             {
-                // Fail-open: never block launching Antigravity if WebView2 fails
                 LaunchTargetIfNeeded();
                 Close();
             }
@@ -269,6 +526,9 @@ namespace AntigravityBoot
             _dismissStarted = true;
             _holdTimer.Stop();
             _safetyTimer.Stop();
+
+            // Final bounds sync right before fade-out so reveal aligns seamlessly
+            OnTrackTick(this, EventArgs.Empty);
 
             try
             {
@@ -441,9 +701,10 @@ namespace AntigravityBoot
                     {
                         cfg.fullscreen = true;
                     }
-                    else if (string.Equals(arg, "--windowed", StringComparison.OrdinalIgnoreCase))
+                    else if (string.Equals(arg, "--follow", StringComparison.OrdinalIgnoreCase))
                     {
                         cfg.fullscreen = false;
+                        cfg.followWindow = true;
                     }
                     else if (arg.StartsWith("--theme=", StringComparison.OrdinalIgnoreCase))
                     {
@@ -490,8 +751,6 @@ namespace AntigravityBoot
                         if (string.IsNullOrWhiteSpace(parsed.targetExe)) parsed.targetExe = defaults.targetExe;
                         if (string.IsNullOrWhiteSpace(parsed.htmlPath)) parsed.htmlPath = defaults.htmlPath;
                         if (string.IsNullOrWhiteSpace(parsed.theme)) parsed.theme = defaults.theme;
-                        if (parsed.width <= 0) parsed.width = defaults.width;
-                        if (parsed.height <= 0) parsed.height = defaults.height;
                         if (parsed.launchDelayMs <= 0) parsed.launchDelayMs = defaults.launchDelayMs;
                         if (parsed.holdAfterReadyMs <= 0) parsed.holdAfterReadyMs = defaults.holdAfterReadyMs;
                         if (parsed.maxWaitMs <= 0) parsed.maxWaitMs = defaults.maxWaitMs;

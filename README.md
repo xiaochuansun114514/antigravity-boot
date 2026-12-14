@@ -72,7 +72,7 @@ Antigravity does not require patching or modifying its installed executable. The
 
 ### Configuration
 
-Edit `launcher/config.local.json` (generated on install, gitignored) to adjust `theme`, `fullscreen`, `width`, `height`, `sound`, `launchDelayMs`, and `holdAfterReadyMs`.
+By default, `followWindow: true` automatically matches Antigravity's actual window position, size, monitor, and maximized/windowed corner style in real time (and remembers the last window bounds for seamless cold starts). Edit `launcher/config.local.json` (generated on install, gitignored) to adjust `theme`, `followWindow`, `fullscreen`, `sound`, `launchDelayMs`, and `holdAfterReadyMs`.
 
 ### Uninstall / Restore Original Shortcuts
 

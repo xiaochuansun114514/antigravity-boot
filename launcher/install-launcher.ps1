@@ -64,10 +64,9 @@ $ConfigObj = [ordered]@{
   htmlPath         = "..\..\index.html"
   theme            = $Theme
   sound            = [bool]$Sound
+  followWindow     = $true
   fullscreen       = [bool]$Fullscreen
-  width            = 840
-  height           = 500
-  launchDelayMs    = 280
+  launchDelayMs    = 240
   holdAfterReadyMs = 580
   maxWaitMs        = 8500
 }

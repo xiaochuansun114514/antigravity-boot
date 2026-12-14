@@ -3,10 +3,9 @@
   "htmlPath": "..\\..\\index.html",
   "theme": "obsidian",
   "sound": false,
+  "followWindow": true,
   "fullscreen": false,
-  "width": 840,
-  "height": 500,
-  "launchDelayMs": 280,
+  "launchDelayMs": 240,
   "holdAfterReadyMs": 580,
   "maxWaitMs": 8500
 }

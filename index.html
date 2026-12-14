@@ -634,8 +634,8 @@
       }
 
       function resize() {
-        width = Math.max(320, window.innerWidth);
-        height = Math.max(320, window.innerHeight);
+        width = Math.max(240, window.innerWidth);
+        height = Math.max(200, window.innerHeight);
         dpr = Math.min(window.devicePixelRatio || 1, 2);
         canvas.width = Math.round(width * dpr);
         canvas.height = Math.round(height * dpr);
@@ -645,7 +645,7 @@
       function getStageTransform() {
         const cx = width * 0.5;
         const cy = height * 0.46;
-        const scale = clamp(Math.min(width / 520, height / 380), 0.78, 1.75);
+        const scale = clamp(Math.min(width / 460, height / 350), 0.50, 2.45);
         return { cx, cy, scale };
       }
 
@@ -1016,6 +1016,9 @@
         else if (e.key === 'f' || e.key === 'F') btnFullscreen.click();
       });
       window.addEventListener('resize', resize);
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(resize).observe(root);
+      }
 
       window.AntigravityBoot = {
         replay: () => replay(true),
