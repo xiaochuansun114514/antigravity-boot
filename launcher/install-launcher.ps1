@@ -1,7 +1,7 @@
 param(
   [string]$TargetExe = "",
-  [ValidateSet("obsidian", "porcelain", "monolineDark", "monolineLight")]
-  [string]$Theme = "obsidian",
+  [ValidateSet("auto", "obsidian", "porcelain", "monolineDark", "monolineLight")]
+  [string]$Theme = "auto",
   [switch]$Fullscreen,
   [switch]$Sound
 )
@@ -66,9 +66,9 @@ $ConfigObj = [ordered]@{
   sound            = [bool]$Sound
   followWindow     = $true
   fullscreen       = [bool]$Fullscreen
-  launchDelayMs    = 240
-  holdAfterReadyMs = 580
-  maxWaitMs        = 8500
+  holdAfterReadyMs = 480
+  renderSettleMs   = 1500
+  maxWaitMs        = 25000
 }
 $ConfigObj | ConvertTo-Json -Depth 4 | Set-Content -Path $LocalConfigPath -Encoding UTF8
 

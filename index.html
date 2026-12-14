@@ -127,10 +127,10 @@
       <button id="btn-replay" type="button" title="Replay (Space / R)">Replay</button>
       <button id="btn-sound" type="button" aria-pressed="false" title="Toggle Sound (M)">Sound Off</button>
       <div class="dock-sep" aria-hidden="true"></div>
-      <button type="button" data-mode="obsidian" class="mode-btn active">Obsidian</button>
+      <button type="button" data-mode="auto" class="mode-btn">Auto</button>
+      <button type="button" data-mode="obsidian" class="mode-btn">Obsidian</button>
       <button type="button" data-mode="porcelain" class="mode-btn">Porcelain</button>
-      <button type="button" data-mode="monolineDark" class="mode-btn">Mono Dark</button>
-      <button type="button" data-mode="monolineLight" class="mode-btn">Mono Light</button>
+      <button type="button" data-mode="monolineDark" class="mode-btn">Mono</button>
       <div class="dock-sep" aria-hidden="true"></div>
       <button id="btn-fullscreen" type="button" title="Fullscreen (F)">Fullscreen</button>
     </div>
@@ -216,9 +216,28 @@
         }
       };
 
-      const themeAliases = { dark: 'obsidian', light: 'porcelain' };
-      const qTheme = themeAliases[params.get('theme')] || params.get('theme');
-      let activeThemeKey = THEMES[qTheme] ? qTheme : 'obsidian';
+      const themeAliases = { dark: 'obsidian', light: 'porcelain', '1': 'obsidian', '2': 'porcelain', '3': 'monolineDark', mono: 'monolineDark' };
+      const rawThemeParam = params.get('theme');
+      let selectedMode = 'auto';
+      if (rawThemeParam && rawThemeParam !== 'auto') {
+        const aliased = themeAliases[rawThemeParam] || rawThemeParam;
+        if (THEMES[aliased]) selectedMode = aliased;
+      }
+
+      function detectSystemLight() {
+        return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+      }
+
+      function pickThemeForMode(mode) {
+        if (mode === 'auto') {
+          if (detectSystemLight()) return 'porcelain';
+          return Math.random() < 0.5 ? 'obsidian' : 'monolineDark';
+        }
+        const resolved = themeAliases[mode] || mode;
+        return THEMES[resolved] ? resolved : 'obsidian';
+      }
+
+      let activeThemeKey = pickThemeForMode(selectedMode);
       let width = window.innerWidth;
       let height = window.innerHeight;
       let dpr = 1;
@@ -228,6 +247,9 @@
       let startTime = performance.now();
       let lastFrame = startTime;
       let readyFired = false;
+      let isDismissed = false;
+      let waitingLoopCount = 0;
+      let lastWaitingEchoTime = 0;
       let idleTimer = null;
 
       const WORD_CHARS = 'Antigravity'.split('');
@@ -432,7 +454,7 @@
         }
 
         ctx.save();
-        ctx.globalAlpha = clamp(alpha, 0, 1);
+        ctx.globalAlpha *= clamp(alpha, 0, 1);
         ctx.fillStyle = fillStyle;
         if (glowBlur > 0) {
           ctx.shadowColor = glowColor;
@@ -474,7 +496,7 @@
         grad.addColorStop(1, 'rgba(0,0,0,0)');
 
         ctx.save();
-        ctx.globalAlpha = alpha * (theme.monoline ? 0.62 : 0.78);
+        ctx.globalAlpha *= alpha * (theme.monoline ? 0.62 : 0.78);
         ctx.strokeStyle = grad;
         ctx.lineWidth = theme.monoline ? 1.25 : 1.5;
         ctx.lineCap = 'round';
@@ -534,14 +556,22 @@
         idleTimer = setTimeout(() => dock.classList.add('idle'), 3600);
       }
 
-      function applyTheme(name) {
-        const resolved = themeAliases[name] || name;
+      function applyTheme(name, keepMode = false) {
+        if (!keepMode) {
+          if (name === 'auto') {
+            selectedMode = 'auto';
+          } else {
+            const aliased = themeAliases[name] || name;
+            if (THEMES[aliased]) selectedMode = aliased;
+          }
+        }
+        const resolved = name === 'auto' ? pickThemeForMode('auto') : (themeAliases[name] || name);
         if (!THEMES[resolved]) return;
         activeThemeKey = resolved;
         const th = THEMES[resolved];
         document.body.style.background = th.bg;
         dock.classList.toggle('light', th.isLight);
-        modeBtns.forEach((b) => b.classList.toggle('active', b.dataset.mode === resolved));
+        modeBtns.forEach((b) => b.classList.toggle('active', b.dataset.mode === selectedMode));
       }
 
       function ensureAudio() {
@@ -618,11 +648,17 @@
         }
       }
 
-      function replay(withAudio = true) {
+      function replay(withAudio = true, rerollAuto = true) {
+        isDismissed = false;
         root.classList.remove('dismissed');
+        if (rerollAuto && selectedMode === 'auto') {
+          applyTheme('auto', true);
+        }
         startTime = performance.now();
         lastFrame = startTime;
         readyFired = false;
+        waitingLoopCount = 0;
+        lastWaitingEchoTime = 0;
         liftPulses.length = 0;
         wordWaveQueue.length = 0;
         manualSheenStart = -10;
@@ -661,6 +697,37 @@
           window.dispatchEvent(new CustomEvent('antigravity:ready', { detail: { theme: activeThemeKey, elapsed: t } }));
           if (window.chrome && window.chrome.webview) {
             window.chrome.webview.postMessage('antigravity:ready');
+          }
+        }
+
+        // In splash mode, if host app is still loading after primary animation locks,
+        // keep animating gracefully: gentle rising arch-echo breaths + smooth new fluid-line cycle if load takes longer
+        let cycleFadeOut = 1.0;
+        let cycleDriftY = 0;
+        if (splashMode && !isDismissed && t > 4.15) {
+          if (t - lastWaitingEchoTime >= 1.55 && t < 5.6) {
+            lastWaitingEchoTime = t;
+            liftPulses.push({ age: 0, duration: 1.25 });
+            manualSheenStart = t;
+          }
+          if (t > 5.75 && t <= 6.25) {
+            const outP = smoothstep((t - 5.75) / 0.50);
+            cycleFadeOut = 1.0 - outP;
+            cycleDriftY = -14 * outP;
+          } else if (t > 6.25) {
+            // Seamlessly flow into a fresh minimalist line cycle while waiting for Antigravity to finish loading
+            waitingLoopCount++;
+            startTime = now;
+            lastFrame = now;
+            lastWaitingEchoTime = 0;
+            liftPulses.length = 0;
+            wordWaveQueue.length = 0;
+            manualSheenStart = -10;
+            if (selectedMode === 'auto' && !THEMES[activeThemeKey].isLight) {
+              applyTheme(activeThemeKey === 'obsidian' ? 'monolineDark' : 'obsidian', true);
+            }
+            requestAnimationFrame(render);
+            return;
           }
         }
 
@@ -708,7 +775,8 @@
         const floatY = Math.sin((t - 2.85) * 1.45) * 4.2 * hoverBlend;
 
         ctx.save();
-        ctx.translate(cx + spring.x * scale, cy + floatY + spring.y * scale);
+        ctx.globalAlpha = cycleFadeOut;
+        ctx.translate(cx + spring.x * scale, cy + floatY + cycleDriftY + spring.y * scale);
         ctx.rotate(spring.rot);
         ctx.scale(scale, scale);
 
@@ -900,7 +968,7 @@
           }
 
           const baseCenterX = cx + spring.x * scale * 0.25;
-          const baseCenterY = cy + wordBaseYLocal * scale + floatY * 0.35 + spring.y * scale * 0.22 + (1 - tp) * 8;
+          const baseCenterY = cy + wordBaseYLocal * scale + floatY * 0.35 + cycleDriftY * 0.6 + spring.y * scale * 0.22 + (1 - tp) * 8;
 
           for (const p of liftPulses) {
             const k = p.age / p.duration;
@@ -931,7 +999,7 @@
             ctx.save();
             ctx.translate(drawX, drawY);
             ctx.rotate(ls.rot);
-            ctx.globalAlpha = tp;
+            ctx.globalAlpha = tp * cycleFadeOut;
 
             let letterFill = theme.wordColor;
             if (hasWordSheen) {
@@ -1009,12 +1077,17 @@
           window.chrome.webview.postMessage('antigravity:skip');
         } else if (e.code === 'Space' || e.key === 'r' || e.key === 'R') { e.preventDefault(); replay(true); }
         else if (e.key === 'm' || e.key === 'M') setSound(!soundEnabled, false);
+        else if (e.key === '0') applyTheme('auto');
         else if (e.key === '1') applyTheme('obsidian');
         else if (e.key === '2') applyTheme('porcelain');
         else if (e.key === '3') applyTheme('monolineDark');
-        else if (e.key === '4') applyTheme('monolineLight');
         else if (e.key === 'f' || e.key === 'F') btnFullscreen.click();
       });
+      if (window.matchMedia) {
+        window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+          if (selectedMode === 'auto') applyTheme('auto', true);
+        });
+      }
       window.addEventListener('resize', resize);
       if (typeof ResizeObserver !== 'undefined') {
         new ResizeObserver(resize).observe(root);
@@ -1024,13 +1097,13 @@
         replay: () => replay(true),
         setTheme: (name) => applyTheme(name),
         setSound: (on) => setSound(on, false),
-        dismiss: () => root.classList.add('dismissed')
+        dismiss: () => { isDismissed = true; root.classList.add('dismissed'); }
       };
 
-      applyTheme(activeThemeKey);
+      applyTheme(selectedMode);
       if (soundParam) setSound(true, false);
       resize();
-      replay(soundParam);
+      replay(soundParam, false);
       bumpDockActivity();
       requestAnimationFrame(render);
     })();

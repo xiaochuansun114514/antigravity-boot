@@ -6,6 +6,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -19,21 +20,21 @@ namespace AntigravityBoot
         public bool sound { get; set; }
         public bool followWindow { get; set; }
         public bool fullscreen { get; set; }
-        public int launchDelayMs { get; set; }
         public int holdAfterReadyMs { get; set; }
+        public int renderSettleMs { get; set; }
         public int maxWaitMs { get; set; }
 
         public LauncherConfig()
         {
             targetExe = "auto";
             htmlPath = "..\\..\\index.html";
-            theme = "obsidian";
+            theme = "auto";
             sound = false;
             followWindow = true;
             fullscreen = false;
-            launchDelayMs = 240;
-            holdAfterReadyMs = 580;
-            maxWaitMs = 8500;
+            holdAfterReadyMs = 480;
+            renderSettleMs = 1500;
+            maxWaitMs = 25000;
         }
     }
 
@@ -46,9 +47,105 @@ namespace AntigravityBoot
         public bool maximized { get; set; }
     }
 
+    internal class TargetWindowInfo
+    {
+        public IntPtr Handle;
+        public SavedWindowBounds Bounds;
+    }
+
+    internal static class ThemeDetector
+    {
+        public static bool IsInterfaceLight()
+        {
+            // 1. Prefer Antigravity's own saved UI surface background color (handles dark app on light Windows!)
+            try
+            {
+                string storagePath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "Antigravity",
+                    "app_storage.json"
+                );
+                if (File.Exists(storagePath))
+                {
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    Dictionary<string, object> data = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(storagePath));
+                    if (data != null && data.ContainsKey("hubSurfaceBackgroundColor"))
+                    {
+                        string hex = data["hubSurfaceBackgroundColor"] as string;
+                        bool? parsed = IsHexLight(hex);
+                        if (parsed.HasValue) return parsed.Value;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            // 2. Fallback to Windows Apps theme preference
+            try
+            {
+                object val = Registry.GetValue(
+                    @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                    "AppsUseLightTheme",
+                    0
+                );
+                if (val is int) return ((int)val) != 0;
+            }
+            catch
+            {
+            }
+
+            return false;
+        }
+
+        private static bool? IsHexLight(string hex)
+        {
+            if (string.IsNullOrWhiteSpace(hex)) return null;
+            string s = hex.Trim();
+            if (s.StartsWith("#")) s = s.Substring(1);
+            if (s.Length == 3)
+            {
+                s = string.Format("{0}{0}{1}{1}{2}{2}", s[0], s[1], s[2]);
+            }
+            if (s.Length < 6) return null;
+            int r, g, b;
+            if (!int.TryParse(s.Substring(0, 2), System.Globalization.NumberStyles.HexNumber, null, out r)) return null;
+            if (!int.TryParse(s.Substring(2, 2), System.Globalization.NumberStyles.HexNumber, null, out g)) return null;
+            if (!int.TryParse(s.Substring(4, 2), System.Globalization.NumberStyles.HexNumber, null, out b)) return null;
+            double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            return lum > 140.0;
+        }
+
+        public static string ResolveEffectiveTheme(string configured)
+        {
+            if (string.IsNullOrWhiteSpace(configured) || string.Equals(configured, "auto", StringComparison.OrdinalIgnoreCase))
+            {
+                if (IsInterfaceLight())
+                {
+                    // Light interface -> #2 Porcelain
+                    return "porcelain";
+                }
+                // Dark interface -> random #1 Obsidian or #3 Monoline Dark
+                Random rng = new Random(Guid.NewGuid().GetHashCode());
+                return rng.Next(2) == 0 ? "obsidian" : "monolineDark";
+            }
+
+            if (string.Equals(configured, "1", StringComparison.OrdinalIgnoreCase) || string.Equals(configured, "dark", StringComparison.OrdinalIgnoreCase))
+                return "obsidian";
+            if (string.Equals(configured, "2", StringComparison.OrdinalIgnoreCase) || string.Equals(configured, "light", StringComparison.OrdinalIgnoreCase))
+                return "porcelain";
+            if (string.Equals(configured, "3", StringComparison.OrdinalIgnoreCase) || string.Equals(configured, "mono", StringComparison.OrdinalIgnoreCase))
+                return "monolineDark";
+
+            return configured;
+        }
+    }
+
     internal static class WindowTracker
     {
         private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+        private const uint WM_NULL = 0x0000;
+        private const uint SMTO_ABORTIFHUNG = 0x0002;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT
@@ -79,6 +176,14 @@ namespace AntigravityBoot
         [DllImport("user32.dll")]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+        private static extern IntPtr SendMessageTimeout(
+            IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam,
+            uint flags, uint timeout, out IntPtr result);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
 
@@ -94,9 +199,10 @@ namespace AntigravityBoot
             }
         }
 
-        public static SavedWindowBounds FindTargetWindowBounds(string targetProcessName, int selfPid, IntPtr selfHandle)
+        public static List<TargetWindowInfo> EnumTargetWindows(string targetProcessName, int selfPid, IntPtr selfHandle)
         {
-            if (string.IsNullOrWhiteSpace(targetProcessName)) return null;
+            List<TargetWindowInfo> results = new List<TargetWindowInfo>();
+            if (string.IsNullOrWhiteSpace(targetProcessName)) return results;
 
             HashSet<uint> targetPids = new HashSet<uint>();
             try
@@ -116,13 +222,10 @@ namespace AntigravityBoot
             }
             catch
             {
-                return null;
+                return results;
             }
 
-            if (targetPids.Count == 0) return null;
-
-            SavedWindowBounds best = null;
-            long bestArea = 0;
+            if (targetPids.Count == 0) return results;
 
             EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
             {
@@ -148,27 +251,115 @@ namespace AntigravityBoot
                 Rectangle rect = new Rectangle(r.Left, r.Top, w, h);
                 if (zoomed)
                 {
-                    Rectangle work = Screen.FromRectangle(rect).WorkingArea;
-                    rect = work;
+                    rect = Screen.FromRectangle(rect).WorkingArea;
                 }
 
-                long area = (long)rect.Width * rect.Height;
-                if (area > bestArea)
+                results.Add(new TargetWindowInfo
                 {
-                    bestArea = area;
-                    best = new SavedWindowBounds
+                    Handle = hWnd,
+                    Bounds = new SavedWindowBounds
                     {
                         x = rect.X,
                         y = rect.Y,
                         width = rect.Width,
                         height = rect.Height,
                         maximized = zoomed
-                    };
-                }
+                    }
+                });
                 return true;
             }, IntPtr.Zero);
 
-            return best;
+            results.Sort(delegate(TargetWindowInfo a, TargetWindowInfo b)
+            {
+                long areaA = (long)a.Bounds.width * a.Bounds.height;
+                long areaB = (long)b.Bounds.width * b.Bounds.height;
+                return areaB.CompareTo(areaA);
+            });
+            return results;
+        }
+
+        public static TargetWindowInfo FindBestTargetWindow(string targetProcessName, int selfPid, IntPtr selfHandle, HashSet<IntPtr> preferNewExcluding)
+        {
+            List<TargetWindowInfo> all = EnumTargetWindows(targetProcessName, selfPid, selfHandle);
+            if (all.Count == 0) return null;
+
+            if (preferNewExcluding != null && preferNewExcluding.Count > 0)
+            {
+                foreach (TargetWindowInfo info in all)
+                {
+                    if (!preferNewExcluding.Contains(info.Handle))
+                    {
+                        return info;
+                    }
+                }
+            }
+            return all[0];
+        }
+
+        public static bool IsWindowResponsive(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero) return false;
+            IntPtr dummy;
+            IntPtr ret = SendMessageTimeout(hWnd, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 150, out dummy);
+            return ret != IntPtr.Zero;
+        }
+
+        public static void TryFocusWindow(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero) return;
+            try
+            {
+                SetForegroundWindow(hWnd);
+            }
+            catch
+            {
+            }
+        }
+
+        public static SavedWindowBounds LoadAntigravityWindowState()
+        {
+            try
+            {
+                string statePath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "Antigravity",
+                    "window_state.json"
+                );
+                if (!File.Exists(statePath)) return null;
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> d = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(statePath));
+                if (d == null) return null;
+
+                int x = d.ContainsKey("x") ? Convert.ToInt32(d["x"]) : 0;
+                int y = d.ContainsKey("y") ? Convert.ToInt32(d["y"]) : 0;
+                int w = d.ContainsKey("width") ? Convert.ToInt32(d["width"]) : 0;
+                int h = d.ContainsKey("height") ? Convert.ToInt32(d["height"]) : 0;
+                bool isMax = d.ContainsKey("isMaximized") && Convert.ToBoolean(d["isMaximized"]);
+                bool isFs = d.ContainsKey("isFullScreen") && Convert.ToBoolean(d["isFullScreen"]);
+
+                if (w < 300 || h < 200) return null;
+
+                Rectangle rect = new Rectangle(x, y, w, h);
+                Screen screen = Screen.FromRectangle(rect);
+                if (isFs)
+                {
+                    Rectangle b = screen.Bounds;
+                    return new SavedWindowBounds { x = b.X, y = b.Y, width = b.Width, height = b.Height, maximized = true };
+                }
+                if (isMax)
+                {
+                    Rectangle work = screen.WorkingArea;
+                    return new SavedWindowBounds { x = work.X, y = work.Y, width = work.Width, height = work.Height, maximized = true };
+                }
+
+                Rectangle inter = Rectangle.Intersect(screen.WorkingArea, rect);
+                if (inter.Width < 200 || inter.Height < 150) return null;
+                return new SavedWindowBounds { x = x, y = y, width = w, height = h, maximized = false };
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         public static SavedWindowBounds LoadSavedBounds()
@@ -181,19 +372,13 @@ namespace AntigravityBoot
                 SavedWindowBounds b = ser.Deserialize<SavedWindowBounds>(File.ReadAllText(path));
                 if (b == null || b.width < 300 || b.height < 200) return null;
 
-                // Ensure saved rect is still visible on a connected display
                 Rectangle rect = new Rectangle(b.x, b.y, b.width, b.height);
-                bool onAnyScreen = false;
                 foreach (Screen sc in Screen.AllScreens)
                 {
                     Rectangle inter = Rectangle.Intersect(sc.WorkingArea, rect);
-                    if (inter.Width >= 200 && inter.Height >= 150)
-                    {
-                        onAnyScreen = true;
-                        break;
-                    }
+                    if (inter.Width >= 200 && inter.Height >= 150) return b;
                 }
-                return onAnyScreen ? b : null;
+                return null;
             }
             catch
             {
@@ -228,41 +413,51 @@ namespace AntigravityBoot
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         private readonly LauncherConfig _cfg;
+        private readonly string _effectiveTheme;
         private readonly bool _previewOnly;
-        private readonly string[] _forwardArgs;
+        private readonly int _simulateLoadMs;
         private readonly string _targetProcessName;
         private readonly int _selfPid;
+        private readonly HashSet<IntPtr> _preExistingHwnds;
+        private readonly Stopwatch _bootWatch;
 
         private readonly WebView2 _webView;
         private readonly Timer _fadeTimer;
         private readonly Timer _holdTimer;
-        private readonly Timer _launchTimer;
         private readonly Timer _safetyTimer;
         private readonly Timer _trackTimer;
 
         private bool _fadingIn;
         private bool _fadingOut;
-        private bool _targetLaunched;
+        private bool _animFirstCycleDone;
+        private bool _targetReady;
         private bool _dismissStarted;
         private double _fadeStep;
         private bool _isSquaredFrame;
         private SavedWindowBounds _lastApplied;
+        private IntPtr _detectedTargetHwnd;
+        private long _windowFirstSeenMs = -1;
 
-        public SplashForm(LauncherConfig cfg, bool previewOnly, string[] forwardArgs)
+        public SplashForm(
+            LauncherConfig cfg,
+            string effectiveTheme,
+            bool previewOnly,
+            int simulateLoadMs,
+            string targetProcessName,
+            HashSet<IntPtr> preExistingHwnds,
+            Stopwatch bootWatch)
         {
             _cfg = cfg;
+            _effectiveTheme = effectiveTheme;
             _previewOnly = previewOnly;
-            _forwardArgs = forwardArgs;
+            _simulateLoadMs = simulateLoadMs;
+            _targetProcessName = targetProcessName;
             _selfPid = Process.GetCurrentProcess().Id;
+            _preExistingHwnds = preExistingHwnds ?? new HashSet<IntPtr>();
+            _bootWatch = bootWatch ?? Stopwatch.StartNew();
 
-            string resolvedTarget = ResolveTargetExe(cfg.targetExe);
-            _targetProcessName = !string.IsNullOrWhiteSpace(resolvedTarget)
-                ? Path.GetFileNameWithoutExtension(resolvedTarget)
-                : "Antigravity";
-
-            bool isLight = string.Equals(cfg.theme, "porcelain", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(cfg.theme, "monolineLight", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(cfg.theme, "light", StringComparison.OrdinalIgnoreCase);
+            bool isLight = string.Equals(effectiveTheme, "porcelain", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(effectiveTheme, "monolineLight", StringComparison.OrdinalIgnoreCase);
             Color bgColor = isLight ? Color.White : Color.Black;
 
             Text = "Antigravity";
@@ -274,7 +469,6 @@ namespace AntigravityBoot
             Opacity = 0.0;
             KeyPreview = true;
 
-            // Choose initial bounds dynamically: live Antigravity window -> last saved window -> active monitor working area
             SavedWindowBounds initial = ComputeInitialBounds();
             ApplyWindowBounds(initial, false);
 
@@ -292,29 +486,20 @@ namespace AntigravityBoot
             _holdTimer.Tick += delegate
             {
                 _holdTimer.Stop();
-                BeginDismiss(false);
-            };
-
-            _launchTimer = new Timer();
-            _launchTimer.Interval = Math.Max(50, cfg.launchDelayMs);
-            _launchTimer.Tick += delegate
-            {
-                _launchTimer.Stop();
-                LaunchTargetIfNeeded();
+                TryCompleteAndDismiss();
             };
 
             _safetyTimer = new Timer();
-            _safetyTimer.Interval = Math.Max(3500, cfg.maxWaitMs);
+            _safetyTimer.Interval = Math.Max(5000, cfg.maxWaitMs);
             _safetyTimer.Tick += delegate
             {
                 _safetyTimer.Stop();
-                LaunchTargetIfNeeded();
                 BeginDismiss(true);
             };
 
             _trackTimer = new Timer();
-            _trackTimer.Interval = 33;
-            _trackTimer.Tick += OnTrackTick;
+            _trackTimer.Interval = 40;
+            _trackTimer.Tick += OnTrackAndReadinessTick;
 
             Load += OnFormLoad;
             KeyDown += OnFormKeyDown;
@@ -345,8 +530,11 @@ namespace AntigravityBoot
 
             if (_cfg.followWindow)
             {
-                SavedWindowBounds live = WindowTracker.FindTargetWindowBounds(_targetProcessName, _selfPid, IntPtr.Zero);
-                if (live != null) return live;
+                TargetWindowInfo live = WindowTracker.FindBestTargetWindow(_targetProcessName, _selfPid, IntPtr.Zero, _preExistingHwnds);
+                if (live != null) return live.Bounds;
+
+                SavedWindowBounds agyState = WindowTracker.LoadAntigravityWindowState();
+                if (agyState != null) return agyState;
 
                 SavedWindowBounds saved = WindowTracker.LoadSavedBounds();
                 if (saved != null) return saved;
@@ -414,13 +602,58 @@ namespace AntigravityBoot
             UpdateDwmFrameStyle();
         }
 
-        private void OnTrackTick(object sender, EventArgs e)
+        private void OnTrackAndReadinessTick(object sender, EventArgs e)
         {
-            if (!_cfg.followWindow || _cfg.fullscreen) return;
-            SavedWindowBounds live = WindowTracker.FindTargetWindowBounds(_targetProcessName, _selfPid, Handle);
-            if (live != null)
+            // 1. Live window bounds tracking
+            TargetWindowInfo best = WindowTracker.FindBestTargetWindow(_targetProcessName, _selfPid, Handle, _preExistingHwnds);
+            if (best != null)
             {
-                ApplyWindowBounds(live, true);
+                if (_cfg.followWindow && !_cfg.fullscreen)
+                {
+                    ApplyWindowBounds(best.Bounds, true);
+                }
+
+                bool isBrandNew = !_preExistingHwnds.Contains(best.Handle);
+                if (isBrandNew || _detectedTargetHwnd == IntPtr.Zero)
+                {
+                    if (_detectedTargetHwnd != best.Handle)
+                    {
+                        _detectedTargetHwnd = best.Handle;
+                        _windowFirstSeenMs = _bootWatch.ElapsedMilliseconds;
+                    }
+                }
+            }
+
+            // 2. Check target readiness
+            if (!_targetReady)
+            {
+                if (_previewOnly)
+                {
+                    if (_simulateLoadMs <= 0 || _bootWatch.ElapsedMilliseconds >= _simulateLoadMs)
+                    {
+                        _targetReady = true;
+                    }
+                }
+                else if (_detectedTargetHwnd != IntPtr.Zero)
+                {
+                    bool isBrandNew = !_preExistingHwnds.Contains(_detectedTargetHwnd);
+                    bool responsive = WindowTracker.IsWindowResponsive(_detectedTargetHwnd);
+                    if (responsive)
+                    {
+                        long seenFor = _bootWatch.ElapsedMilliseconds - _windowFirstSeenMs;
+                        int requiredSettle = isBrandNew ? Math.Max(400, _cfg.renderSettleMs) : 250;
+                        if (seenFor >= requiredSettle)
+                        {
+                            _targetReady = true;
+                        }
+                    }
+                }
+            }
+
+            // 3. Dismiss as soon as BOTH first animation cycle and Antigravity loading are ready
+            if (_animFirstCycleDone && _targetReady && !_dismissStarted && !_holdTimer.Enabled)
+            {
+                BeginDismiss(false);
             }
         }
 
@@ -428,7 +661,6 @@ namespace AntigravityBoot
         {
             if (e.KeyCode == Keys.Escape)
             {
-                LaunchTargetIfNeeded();
                 BeginDismiss(true);
             }
         }
@@ -436,10 +668,7 @@ namespace AntigravityBoot
         private async void OnFormLoad(object sender, EventArgs e)
         {
             _safetyTimer.Start();
-            if (_cfg.followWindow && !_cfg.fullscreen)
-            {
-                _trackTimer.Start();
-            }
+            _trackTimer.Start();
 
             try
             {
@@ -466,20 +695,18 @@ namespace AntigravityBoot
                 string htmlFullPath = ResolveHtmlPath(_cfg.htmlPath);
                 if (!File.Exists(htmlFullPath))
                 {
-                    LaunchTargetIfNeeded();
                     Close();
                     return;
                 }
 
                 string fileUri = new Uri(htmlFullPath).AbsoluteUri;
                 string soundFlag = _cfg.sound ? "1" : "0";
-                string themeName = string.IsNullOrWhiteSpace(_cfg.theme) ? "obsidian" : Uri.EscapeDataString(_cfg.theme);
-                string url = string.Format("{0}?splash=1&minimal=1&theme={1}&sound={2}", fileUri, themeName, soundFlag);
+                string themeParam = Uri.EscapeDataString(_effectiveTheme);
+                string url = string.Format("{0}?splash=1&minimal=1&theme={1}&sound={2}", fileUri, themeParam, soundFlag);
                 core.Navigate(url);
             }
             catch
             {
-                LaunchTargetIfNeeded();
                 Close();
             }
         }
@@ -488,9 +715,8 @@ namespace AntigravityBoot
         {
             _fadingIn = true;
             _fadingOut = false;
-            _fadeStep = 0.11;
+            _fadeStep = 0.12;
             _fadeTimer.Start();
-            _launchTimer.Start();
         }
 
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -507,16 +733,27 @@ namespace AntigravityBoot
 
             if (string.Equals(msg, "antigravity:ready", StringComparison.Ordinal))
             {
-                LaunchTargetIfNeeded();
-                if (!_dismissStarted && !_holdTimer.Enabled)
+                if (!_animFirstCycleDone)
                 {
-                    _holdTimer.Start();
+                    _animFirstCycleDone = true;
+                    // Brief poised hold if Antigravity is already loaded; otherwise animation continues seamlessly until _targetReady flips true
+                    if (_targetReady && !_dismissStarted && !_holdTimer.Enabled)
+                    {
+                        _holdTimer.Start();
+                    }
                 }
             }
             else if (string.Equals(msg, "antigravity:skip", StringComparison.Ordinal))
             {
-                LaunchTargetIfNeeded();
                 BeginDismiss(true);
+            }
+        }
+
+        private void TryCompleteAndDismiss()
+        {
+            if (_animFirstCycleDone && _targetReady)
+            {
+                BeginDismiss(false);
             }
         }
 
@@ -527,8 +764,12 @@ namespace AntigravityBoot
             _holdTimer.Stop();
             _safetyTimer.Stop();
 
-            // Final bounds sync right before fade-out so reveal aligns seamlessly
-            OnTrackTick(this, EventArgs.Empty);
+            OnTrackAndReadinessTick(this, EventArgs.Empty);
+
+            if (!_previewOnly && _detectedTargetHwnd != IntPtr.Zero)
+            {
+                WindowTracker.TryFocusWindow(_detectedTargetHwnd);
+            }
 
             try
             {
@@ -543,7 +784,7 @@ namespace AntigravityBoot
 
             _fadingIn = false;
             _fadingOut = true;
-            _fadeStep = fast ? 0.10 : 0.045;
+            _fadeStep = fast ? 0.11 : 0.05;
             _fadeTimer.Start();
         }
 
@@ -580,43 +821,6 @@ namespace AntigravityBoot
             }
         }
 
-        private void LaunchTargetIfNeeded()
-        {
-            if (_previewOnly || _targetLaunched) return;
-            _targetLaunched = true;
-
-            string target = ResolveTargetExe(_cfg.targetExe);
-            if (string.IsNullOrWhiteSpace(target) || !File.Exists(target)) return;
-
-            try
-            {
-                ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = target;
-                psi.WorkingDirectory = Path.GetDirectoryName(target);
-                psi.UseShellExecute = true;
-                if (_forwardArgs != null && _forwardArgs.Length > 0)
-                {
-                    List<string> quoted = new List<string>();
-                    foreach (string a in _forwardArgs)
-                    {
-                        if (a.IndexOf(' ') >= 0 || a.IndexOf('"') >= 0)
-                        {
-                            quoted.Add("\"" + a.Replace("\"", "\\\"") + "\"");
-                        }
-                        else
-                        {
-                            quoted.Add(a);
-                        }
-                    }
-                    psi.Arguments = string.Join(" ", quoted.ToArray());
-                }
-                Process.Start(psi);
-            }
-            catch
-            {
-            }
-        }
-
         private static string ResolveHtmlPath(string configured)
         {
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -639,29 +843,6 @@ namespace AntigravityBoot
             }
             return string.Empty;
         }
-
-        private static string ResolveTargetExe(string configured)
-        {
-            if (!string.IsNullOrWhiteSpace(configured)
-                && !string.Equals(configured, "auto", StringComparison.OrdinalIgnoreCase)
-                && File.Exists(configured))
-            {
-                return configured;
-            }
-
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            string[] candidates = new string[]
-            {
-                Path.Combine(localAppData, "Programs", "Antigravity", "Antigravity.exe"),
-                Path.Combine(programFiles, "Antigravity", "Antigravity.exe")
-            };
-            foreach (string c in candidates)
-            {
-                if (File.Exists(c)) return c;
-            }
-            return string.Empty;
-        }
     }
 
     internal static class Program
@@ -675,9 +856,10 @@ namespace AntigravityBoot
         [STAThread]
         private static void Main(string[] args)
         {
+            Stopwatch bootWatch = Stopwatch.StartNew();
+
             try
             {
-                // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
                 SetProcessDpiAwarenessContext(new IntPtr(-4));
             }
             catch
@@ -687,6 +869,7 @@ namespace AntigravityBoot
 
             LauncherConfig cfg = LoadConfig();
             bool previewOnly = false;
+            int simulateLoadMs = 0;
             List<string> forward = new List<string>();
 
             if (args != null)
@@ -710,6 +893,14 @@ namespace AntigravityBoot
                     {
                         cfg.theme = arg.Substring("--theme=".Length);
                     }
+                    else if (arg.StartsWith("--simulate-load-ms=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int parsedMs;
+                        if (int.TryParse(arg.Substring("--simulate-load-ms=".Length), out parsedMs) && parsedMs > 0)
+                        {
+                            simulateLoadMs = parsedMs;
+                        }
+                    }
                     else if (string.Equals(arg, "--sound", StringComparison.OrdinalIgnoreCase))
                     {
                         cfg.sound = true;
@@ -721,9 +912,92 @@ namespace AntigravityBoot
                 }
             }
 
+            string targetExe = ResolveTargetExe(cfg.targetExe);
+            string targetProcessName = !string.IsNullOrWhiteSpace(targetExe)
+                ? Path.GetFileNameWithoutExtension(targetExe)
+                : "Antigravity";
+
+            // Snapshot any pre-existing Antigravity windows, then launch Antigravity IMMEDIATELY at t=0ms in parallel!
+            int selfPid = Process.GetCurrentProcess().Id;
+            HashSet<IntPtr> preExistingHwnds = new HashSet<IntPtr>();
+            foreach (TargetWindowInfo info in WindowTracker.EnumTargetWindows(targetProcessName, selfPid, IntPtr.Zero))
+            {
+                preExistingHwnds.Add(info.Handle);
+            }
+
+            if (!previewOnly && !string.IsNullOrWhiteSpace(targetExe) && File.Exists(targetExe))
+            {
+                LaunchProcessNow(targetExe, forward.ToArray());
+            }
+
+            // Pick effective theme: Light UI -> Porcelain (#2); Dark UI -> random Obsidian (#1) or Monoline Dark (#3)
+            string effectiveTheme = ThemeDetector.ResolveEffectiveTheme(cfg.theme);
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new SplashForm(cfg, previewOnly, forward.ToArray()));
+            Application.Run(new SplashForm(
+                cfg,
+                effectiveTheme,
+                previewOnly,
+                simulateLoadMs,
+                targetProcessName,
+                preExistingHwnds,
+                bootWatch
+            ));
+        }
+
+        private static void LaunchProcessNow(string targetExe, string[] forwardArgs)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = targetExe;
+                psi.WorkingDirectory = Path.GetDirectoryName(targetExe);
+                psi.UseShellExecute = true;
+                if (forwardArgs != null && forwardArgs.Length > 0)
+                {
+                    List<string> quoted = new List<string>();
+                    foreach (string a in forwardArgs)
+                    {
+                        if (a.IndexOf(' ') >= 0 || a.IndexOf('"') >= 0)
+                        {
+                            quoted.Add("\"" + a.Replace("\"", "\\\"") + "\"");
+                        }
+                        else
+                        {
+                            quoted.Add(a);
+                        }
+                    }
+                    psi.Arguments = string.Join(" ", quoted.ToArray());
+                }
+                Process.Start(psi);
+            }
+            catch
+            {
+            }
+        }
+
+        private static string ResolveTargetExe(string configured)
+        {
+            if (!string.IsNullOrWhiteSpace(configured)
+                && !string.Equals(configured, "auto", StringComparison.OrdinalIgnoreCase)
+                && File.Exists(configured))
+            {
+                return configured;
+            }
+
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string[] candidates = new string[]
+            {
+                Path.Combine(localAppData, "Programs", "Antigravity", "Antigravity.exe"),
+                Path.Combine(programFiles, "Antigravity", "Antigravity.exe")
+            };
+            foreach (string c in candidates)
+            {
+                if (File.Exists(c)) return c;
+            }
+            return string.Empty;
         }
 
         private static LauncherConfig LoadConfig()
@@ -751,8 +1025,8 @@ namespace AntigravityBoot
                         if (string.IsNullOrWhiteSpace(parsed.targetExe)) parsed.targetExe = defaults.targetExe;
                         if (string.IsNullOrWhiteSpace(parsed.htmlPath)) parsed.htmlPath = defaults.htmlPath;
                         if (string.IsNullOrWhiteSpace(parsed.theme)) parsed.theme = defaults.theme;
-                        if (parsed.launchDelayMs <= 0) parsed.launchDelayMs = defaults.launchDelayMs;
                         if (parsed.holdAfterReadyMs <= 0) parsed.holdAfterReadyMs = defaults.holdAfterReadyMs;
+                        if (parsed.renderSettleMs <= 0) parsed.renderSettleMs = defaults.renderSettleMs;
                         if (parsed.maxWaitMs <= 0) parsed.maxWaitMs = defaults.maxWaitMs;
                         return parsed;
                     }

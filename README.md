@@ -18,16 +18,17 @@ Open `index.html` or `v1-cosmos.html` directly in any modern browser — zero ex
 
 ### URL Query Parameters
 
-- `?theme=obsidian` | `porcelain` | `monolineDark` | `monolineLight` (aliases: `dark`, `light`)
+- `?theme=auto` | `obsidian` (`1`) | `porcelain` (`2`) | `monolineDark` (`3`)
+  - In `auto` mode (default): dark UI randomly alternates between **#1 Obsidian** and **#3 Mono Dark**; light UI automatically uses **#2 Porcelain**.
 - `?minimal=1` — hides the floating control bar (ideal for screen capture or splash embedding)
-- `?splash=1` — enables native WebView2 splash bridge (`antigravity:ready` / `antigravity:skip`)
+- `?splash=1` — enables native WebView2 splash bridge (`antigravity:ready` / `antigravity:skip`) and seamless continuous looping while the host app is still loading
 - `?sound=1` — starts with procedural chime enabled
 
 ### Keyboard Shortcuts
 
-- `Space` / `R` — Replay animation
+- `Space` / `R` — Replay animation (rerolls #1/#3 when in `Auto` dark mode)
 - `M` — Toggle sound
-- `1` / `2` / `3` / `4` — Switch appearance presets
+- `0` / `1` / `2` / `3` — Switch Auto / Obsidian / Porcelain / Mono
 - `F` — Toggle fullscreen
 - `Double-click` — Replay from start (`Single-click` triggers lift pulse after boot completes)
 
@@ -72,7 +73,10 @@ Antigravity does not require patching or modifying its installed executable. The
 
 ### Configuration
 
-By default, `followWindow: true` automatically matches Antigravity's actual window position, size, monitor, and maximized/windowed corner style in real time (and remembers the last window bounds for seamless cold starts). Edit `launcher/config.local.json` (generated on install, gitignored) to adjust `theme`, `followWindow`, `fullscreen`, `sound`, `launchDelayMs`, and `holdAfterReadyMs`.
+- **`theme: "auto"` (Default)**: Reads Antigravity's actual UI background luminance (`hubSurfaceBackgroundColor` in `%APPDATA%\Antigravity\app_storage.json`, falling back to Windows app theme). Dark UI randomly alternates between **#1 Obsidian** and **#3 Mono Dark**; Light UI uses **#2 Porcelain**.
+- **Instant Parallel Pre-Launch & Loading Gate**: Starts `Antigravity.exe` immediately at `t = 0ms` in parallel with the splash animation, waits until both the primary animation completes **and** Antigravity's main window is visible, responsive (`WM_NULL`), and rendered (`renderSettleMs`), and seamlessly continues the animation if Antigravity is still loading.
+- **`followWindow: true` (Default)**: Automatically matches Antigravity's actual window position, size, monitor, and maximized/windowed corner style in real time (and reads `window_state.json` / `last_bounds.json` for zero-jump cold starts).
+- Edit `launcher/config.local.json` (generated on install, gitignored) to customize `theme`, `followWindow`, `fullscreen`, `sound`, `holdAfterReadyMs`, `renderSettleMs`, and `maxWaitMs`.
 
 ### Uninstall / Restore Original Shortcuts
 
