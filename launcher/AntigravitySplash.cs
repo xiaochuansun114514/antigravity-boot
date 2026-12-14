@@ -421,20 +421,28 @@ namespace AntigravityBoot
         private readonly HashSet<IntPtr> _preExistingHwnds;
         private readonly Stopwatch _bootWatch;
 
+        private readonly string _targetExe;
+        private readonly string[] _forwardArgs;
         private readonly WebView2 _webView;
+        private readonly Panel _coverPanel;
         private readonly Timer _fadeTimer;
         private readonly Timer _holdTimer;
         private readonly Timer _safetyTimer;
         private readonly Timer _trackTimer;
+        private readonly Timer _dissolveFallbackTimer;
 
-        private bool _fadingIn;
         private bool _fadingOut;
+        private bool _targetLaunched;
         private bool _animFirstCycleDone;
         private bool _targetReady;
         private bool _dismissStarted;
+        private bool _windowFadeStarted;
         private double _fadeStep;
         private bool _isSquaredFrame;
+        private bool _startedMaximized;
         private SavedWindowBounds _lastApplied;
+        private SavedWindowBounds _pendingBounds;
+        private long _pendingBoundsSinceMs = -1;
         private IntPtr _detectedTargetHwnd;
         private long _windowFirstSeenMs = -1;
 
@@ -443,6 +451,8 @@ namespace AntigravityBoot
             string effectiveTheme,
             bool previewOnly,
             int simulateLoadMs,
+            string targetExe,
+            string[] forwardArgs,
             string targetProcessName,
             HashSet<IntPtr> preExistingHwnds,
             Stopwatch bootWatch)
@@ -451,6 +461,8 @@ namespace AntigravityBoot
             _effectiveTheme = effectiveTheme;
             _previewOnly = previewOnly;
             _simulateLoadMs = simulateLoadMs;
+            _targetExe = targetExe;
+            _forwardArgs = forwardArgs;
             _targetProcessName = targetProcessName;
             _selfPid = Process.GetCurrentProcess().Id;
             _preExistingHwnds = preExistingHwnds ?? new HashSet<IntPtr>();
@@ -460,22 +472,32 @@ namespace AntigravityBoot
                 || string.Equals(effectiveTheme, "monolineLight", StringComparison.OrdinalIgnoreCase);
             Color bgColor = isLight ? Color.White : Color.Black;
 
+            // Appear IMMEDIATELY at Opacity = 1.0 (NO WS_EX_LAYERED conflict with WebView2 DirectComposition!)
             Text = "Antigravity";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
             TopMost = true;
             BackColor = bgColor;
-            Opacity = 0.0;
+            Opacity = 1.0;
             KeyPreview = true;
 
             SavedWindowBounds initial = ComputeInitialBounds();
+            _startedMaximized = initial != null && initial.maximized;
             ApplyWindowBounds(initial, false);
 
+            // Keep WebView2 Visible=true so Chromium renders unthrottled at 60fps immediately,
+            // covered by a pixel-identical solid native Panel until Frame 1 paints -> zero white flash, zero DWM blink!
             _webView = new WebView2();
             _webView.Dock = DockStyle.Fill;
             _webView.DefaultBackgroundColor = bgColor;
             Controls.Add(_webView);
+
+            _coverPanel = new Panel();
+            _coverPanel.Dock = DockStyle.Fill;
+            _coverPanel.BackColor = bgColor;
+            Controls.Add(_coverPanel);
+            _coverPanel.BringToFront();
 
             _fadeTimer = new Timer();
             _fadeTimer.Interval = 16;
@@ -487,6 +509,14 @@ namespace AntigravityBoot
             {
                 _holdTimer.Stop();
                 TryCompleteAndDismiss();
+            };
+
+            _dissolveFallbackTimer = new Timer();
+            _dissolveFallbackTimer.Interval = 380;
+            _dissolveFallbackTimer.Tick += delegate
+            {
+                _dissolveFallbackTimer.Stop();
+                StartCurtainFadeOut(false);
             };
 
             _safetyTimer = new Timer();
@@ -502,15 +532,27 @@ namespace AntigravityBoot
             _trackTimer.Tick += OnTrackAndReadinessTick;
 
             Load += OnFormLoad;
+            Shown += OnFormShown;
             KeyDown += OnFormKeyDown;
             FormClosed += delegate
             {
                 _trackTimer.Stop();
+                _dissolveFallbackTimer.Stop();
                 if (_lastApplied != null && !_cfg.fullscreen)
                 {
                     WindowTracker.SaveBounds(_lastApplied);
                 }
             };
+        }
+
+        private void OnFormShown(object sender, EventArgs e)
+        {
+            // Curtain is now visibly covering the window area -> immediately launch Antigravity in parallel behind it!
+            if (!_previewOnly && !_targetLaunched && !string.IsNullOrWhiteSpace(_targetExe) && File.Exists(_targetExe))
+            {
+                _targetLaunched = true;
+                Program.LaunchProcessNow(_targetExe, _forwardArgs);
+            }
         }
 
         private SavedWindowBounds ComputeInitialBounds()
@@ -563,6 +605,7 @@ namespace AntigravityBoot
 
             if (!changed) return;
 
+            bool prevSquared = _isSquaredFrame;
             _lastApplied = b;
             Rectangle screenWork = Screen.FromRectangle(new Rectangle(b.x, b.y, b.width, b.height)).WorkingArea;
             bool fillsScreen = b.maximized
@@ -571,7 +614,7 @@ namespace AntigravityBoot
             _isSquaredFrame = fillsScreen;
 
             SetBounds(b.x, b.y, b.width, b.height);
-            if (updateDwm && IsHandleCreated)
+            if (updateDwm && IsHandleCreated && prevSquared != _isSquaredFrame)
             {
                 UpdateDwmFrameStyle();
             }
@@ -602,24 +645,53 @@ namespace AntigravityBoot
             UpdateDwmFrameStyle();
         }
 
+        private static bool SameBounds(SavedWindowBounds a, SavedWindowBounds b)
+        {
+            if (a == null || b == null) return false;
+            return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height && a.maximized == b.maximized;
+        }
+
         private void OnTrackAndReadinessTick(object sender, EventArgs e)
         {
-            // 1. Live window bounds tracking
+            long nowMs = _bootWatch.ElapsedMilliseconds;
+
+            // 1. Live window bounds tracking with debounce (prevents Electron's brief pre-maximize restore rect flash!)
             TargetWindowInfo best = WindowTracker.FindBestTargetWindow(_targetProcessName, _selfPid, Handle, _preExistingHwnds);
             if (best != null)
             {
-                if (_cfg.followWindow && !_cfg.fullscreen)
-                {
-                    ApplyWindowBounds(best.Bounds, true);
-                }
-
                 bool isBrandNew = !_preExistingHwnds.Contains(best.Handle);
                 if (isBrandNew || _detectedTargetHwnd == IntPtr.Zero)
                 {
                     if (_detectedTargetHwnd != best.Handle)
                     {
                         _detectedTargetHwnd = best.Handle;
-                        _windowFirstSeenMs = _bootWatch.ElapsedMilliseconds;
+                        _windowFirstSeenMs = nowMs;
+                    }
+                }
+
+                if (_cfg.followWindow && !_cfg.fullscreen)
+                {
+                    bool suppressPreMaximize = _startedMaximized
+                        && !best.Bounds.maximized
+                        && _windowFirstSeenMs >= 0
+                        && (nowMs - _windowFirstSeenMs) < 1200;
+
+                    if (!suppressPreMaximize)
+                    {
+                        if (SameBounds(best.Bounds, _lastApplied))
+                        {
+                            _pendingBounds = null;
+                        }
+                        else if (!SameBounds(best.Bounds, _pendingBounds))
+                        {
+                            _pendingBounds = best.Bounds;
+                            _pendingBoundsSinceMs = nowMs;
+                        }
+                        else if ((nowMs - _pendingBoundsSinceMs) >= 240)
+                        {
+                            ApplyWindowBounds(_pendingBounds, true);
+                            _pendingBounds = null;
+                        }
                     }
                 }
             }
@@ -713,10 +785,19 @@ namespace AntigravityBoot
 
         private void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
         {
-            _fadingIn = true;
-            _fadingOut = false;
-            _fadeStep = 0.12;
-            _fadeTimer.Start();
+            // Fallback reveal if firstframe message wasn't already received
+            Timer revealFallback = new Timer();
+            revealFallback.Interval = 90;
+            revealFallback.Tick += delegate
+            {
+                revealFallback.Stop();
+                revealFallback.Dispose();
+                if (!_dismissStarted && _coverPanel.Visible)
+                {
+                    _coverPanel.Visible = false;
+                }
+            };
+            revealFallback.Start();
         }
 
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -731,17 +812,29 @@ namespace AntigravityBoot
                 return;
             }
 
-            if (string.Equals(msg, "antigravity:ready", StringComparison.Ordinal))
+            if (string.Equals(msg, "antigravity:firstframe", StringComparison.Ordinal))
+            {
+                // Seamless pixel-identical handoff from solid native cover panel to live 60fps canvas!
+                if (!_dismissStarted && _coverPanel.Visible)
+                {
+                    _coverPanel.Visible = false;
+                }
+            }
+            else if (string.Equals(msg, "antigravity:ready", StringComparison.Ordinal))
             {
                 if (!_animFirstCycleDone)
                 {
                     _animFirstCycleDone = true;
-                    // Brief poised hold if Antigravity is already loaded; otherwise animation continues seamlessly until _targetReady flips true
                     if (_targetReady && !_dismissStarted && !_holdTimer.Enabled)
                     {
                         _holdTimer.Start();
                     }
                 }
+            }
+            else if (string.Equals(msg, "antigravity:faded", StringComparison.Ordinal))
+            {
+                _dissolveFallbackTimer.Stop();
+                StartCurtainFadeOut(false);
             }
             else if (string.Equals(msg, "antigravity:skip", StringComparison.Ordinal))
             {
@@ -764,47 +857,59 @@ namespace AntigravityBoot
             _holdTimer.Stop();
             _safetyTimer.Stop();
 
-            OnTrackAndReadinessTick(this, EventArgs.Empty);
+            // Final exact bounds snap before reveal
+            TargetWindowInfo best = WindowTracker.FindBestTargetWindow(_targetProcessName, _selfPid, Handle, _preExistingHwnds);
+            if (best != null && _cfg.followWindow && !_cfg.fullscreen)
+            {
+                ApplyWindowBounds(best.Bounds, true);
+            }
 
             if (!_previewOnly && _detectedTargetHwnd != IntPtr.Zero)
             {
                 WindowTracker.TryFocusWindow(_detectedTargetHwnd);
             }
 
+            if (fast || _coverPanel.Visible)
+            {
+                StartCurtainFadeOut(true);
+                return;
+            }
+
+            // Stage 1: Dissolve animation graphics cleanly to solid background inside WebView2 (zero WS_EX_LAYERED conflict!)
             try
             {
                 if (_webView != null && _webView.CoreWebView2 != null)
                 {
                     _webView.CoreWebView2.ExecuteScriptAsync("window.AntigravityBoot && window.AntigravityBoot.dismiss();");
+                    _dissolveFallbackTimer.Start();
+                    return;
                 }
             }
             catch
             {
             }
 
-            _fadingIn = false;
+            StartCurtainFadeOut(true);
+        }
+
+        private void StartCurtainFadeOut(bool fast)
+        {
+            if (_windowFadeStarted) return;
+            _windowFadeStarted = true;
+            _dissolveFallbackTimer.Stop();
+
+            // Stage 2: Swap in pixel-identical solid cover panel & detach WebView2 visibility before fading pure GDI form -> zero DWM blink!
+            _coverPanel.Visible = true;
+            _coverPanel.BringToFront();
+            _webView.Visible = false;
             _fadingOut = true;
-            _fadeStep = fast ? 0.11 : 0.05;
+            _fadeStep = fast ? 0.12 : 0.08;
             _fadeTimer.Start();
         }
 
         private void OnFadeTick(object sender, EventArgs e)
         {
-            if (_fadingIn)
-            {
-                double next = Opacity + _fadeStep;
-                if (next >= 1.0)
-                {
-                    Opacity = 1.0;
-                    _fadingIn = false;
-                    _fadeTimer.Stop();
-                }
-                else
-                {
-                    Opacity = next;
-                }
-            }
-            else if (_fadingOut)
+            if (_fadingOut)
             {
                 double next = Opacity - _fadeStep;
                 if (next <= 0.0)
@@ -917,17 +1022,12 @@ namespace AntigravityBoot
                 ? Path.GetFileNameWithoutExtension(targetExe)
                 : "Antigravity";
 
-            // Snapshot any pre-existing Antigravity windows, then launch Antigravity IMMEDIATELY at t=0ms in parallel!
+            // Snapshot pre-existing windows; SplashForm will appear immediately as a solid curtain and launch Antigravity in OnShown (~20ms)
             int selfPid = Process.GetCurrentProcess().Id;
             HashSet<IntPtr> preExistingHwnds = new HashSet<IntPtr>();
             foreach (TargetWindowInfo info in WindowTracker.EnumTargetWindows(targetProcessName, selfPid, IntPtr.Zero))
             {
                 preExistingHwnds.Add(info.Handle);
-            }
-
-            if (!previewOnly && !string.IsNullOrWhiteSpace(targetExe) && File.Exists(targetExe))
-            {
-                LaunchProcessNow(targetExe, forward.ToArray());
             }
 
             // Pick effective theme: Light UI -> Porcelain (#2); Dark UI -> random Obsidian (#1) or Monoline Dark (#3)
@@ -940,13 +1040,15 @@ namespace AntigravityBoot
                 effectiveTheme,
                 previewOnly,
                 simulateLoadMs,
+                targetExe,
+                forward.ToArray(),
                 targetProcessName,
                 preExistingHwnds,
                 bootWatch
             ));
         }
 
-        private static void LaunchProcessNow(string targetExe, string[] forwardArgs)
+        internal static void LaunchProcessNow(string targetExe, string[] forwardArgs)
         {
             try
             {

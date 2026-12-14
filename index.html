@@ -247,7 +247,10 @@
       let startTime = performance.now();
       let lastFrame = startTime;
       let readyFired = false;
+      let firstFramePosted = false;
       let isDismissed = false;
+      let dismissStartTime = -1;
+      let fadedPosted = false;
       let waitingLoopCount = 0;
       let lastWaitingEchoTime = 0;
       let idleTimer = null;
@@ -650,6 +653,8 @@
 
       function replay(withAudio = true, rerollAuto = true) {
         isDismissed = false;
+        dismissStartTime = -1;
+        fadedPosted = false;
         root.classList.remove('dismissed');
         if (rerollAuto && selectedMode === 'auto') {
           applyTheme('auto', true);
@@ -700,11 +705,21 @@
           }
         }
 
-        // In splash mode, if host app is still loading after primary animation locks,
-        // keep animating gracefully: gentle rising arch-echo breaths + smooth new fluid-line cycle if load takes longer
+        // In splash mode, handle graceful waiting continuation OR smooth exit dissolve to solid background
         let cycleFadeOut = 1.0;
         let cycleDriftY = 0;
-        if (splashMode && !isDismissed && t > 4.15) {
+        if (isDismissed && splashMode) {
+          const dp = clamp((now - dismissStartTime) / 320, 0, 1);
+          const easeD = smoothstep(dp);
+          cycleFadeOut = 1.0 - easeD;
+          cycleDriftY = -16 * easeD;
+          if (dp >= 1 && !fadedPosted) {
+            fadedPosted = true;
+            if (window.chrome && window.chrome.webview) {
+              window.chrome.webview.postMessage('antigravity:faded');
+            }
+          }
+        } else if (splashMode && !isDismissed && t > 4.15) {
           if (t - lastWaitingEchoTime >= 1.55 && t < 5.6) {
             lastWaitingEchoTime = t;
             liftPulses.push({ age: 0, duration: 1.25 });
@@ -759,13 +774,13 @@
         ctx.fillRect(0, 0, width, height);
 
         const auraProg = smoothstep((t - 1.6) / 1.5);
-        if (auraProg > 0.001) {
+        if (auraProg > 0.001 && cycleFadeOut > 0.001) {
           const auraR = Math.max(width, height) * 0.48;
           const aura = ctx.createRadialGradient(cx + spring.x * 0.5, cy + spring.y * 0.5, 4, cx, cy, auraR);
           aura.addColorStop(0, theme.bgAura);
           aura.addColorStop(1, 'rgba(0,0,0,0)');
           ctx.save();
-          ctx.globalAlpha = auraProg;
+          ctx.globalAlpha = auraProg * cycleFadeOut;
           ctx.fillStyle = aura;
           ctx.fillRect(0, 0, width, height);
           ctx.restore();
@@ -1024,6 +1039,13 @@
           ctx.restore();
         }
 
+        if (!firstFramePosted) {
+          firstFramePosted = true;
+          if (window.chrome && window.chrome.webview) {
+            window.chrome.webview.postMessage('antigravity:firstframe');
+          }
+        }
+
         requestAnimationFrame(render);
       }
 
@@ -1097,7 +1119,14 @@
         replay: () => replay(true),
         setTheme: (name) => applyTheme(name),
         setSound: (on) => setSound(on, false),
-        dismiss: () => { isDismissed = true; root.classList.add('dismissed'); }
+        dismiss: () => {
+          if (isDismissed) return;
+          isDismissed = true;
+          dismissStartTime = performance.now();
+          if (!splashMode) {
+            root.classList.add('dismissed');
+          }
+        }
       };
 
       applyTheme(selectedMode);
