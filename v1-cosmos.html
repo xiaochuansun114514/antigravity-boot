@@ -1,0 +1,1210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ANTIGRAVITY — Cosmic Edition (v1)</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #04060d;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    #splash-root {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      transition: opacity 720ms cubic-bezier(0.22, 1, 0.36, 1), transform 720ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    #splash-root.dismissed {
+      opacity: 0;
+      transform: translateY(-28px) scale(1.03);
+      pointer-events: none;
+    }
+
+    #ag-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+      touch-action: manipulation;
+    }
+
+    .dock {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.56);
+      border: 1px solid rgba(148, 197, 255, 0.22);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      transition: opacity 380ms ease, transform 380ms ease, background-color 240ms ease, border-color 240ms ease;
+      z-index: 10;
+      max-width: calc(100vw - 24px);
+      overflow-x: auto;
+    }
+
+    .dock.light {
+      background: rgba(255, 255, 255, 0.72);
+      border-color: rgba(37, 99, 235, 0.18);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+    }
+
+    .dock.idle {
+      opacity: 0.14;
+      transform: translate(-50%, 6px);
+    }
+
+    .dock:hover,
+    .dock:focus-within {
+      opacity: 1 !important;
+      transform: translate(-50%, 0) !important;
+    }
+
+    .dock.hidden { display: none; }
+
+    .dock-sep {
+      width: 1px;
+      height: 16px;
+      background: rgba(148, 163, 184, 0.32);
+      margin: 0 2px;
+      flex-shrink: 0;
+    }
+
+    .dock button {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #e2e8f0;
+      font-size: 12px;
+      line-height: 1;
+      padding: 7px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, transform 120ms ease;
+    }
+
+    .dock.light button { color: #1e293b; }
+    .dock button:hover { background: rgba(148, 197, 255, 0.14); }
+    .dock.light button:hover { background: rgba(37, 99, 235, 0.08); }
+    .dock button:active { transform: scale(0.95); }
+
+    .dock button.primary {
+      background: #38bdf8;
+      color: #04101f;
+      font-weight: 600;
+    }
+
+    .dock.light button.primary {
+      background: #2563eb;
+      color: #ffffff;
+    }
+
+    .dock button.active {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .dock.light button.active {
+      background: rgba(37, 99, 235, 0.14);
+      border-color: rgba(37, 99, 235, 0.45);
+      color: #1d4ed8;
+    }
+
+    .shortcut-hint {
+      position: fixed;
+      right: 20px;
+      bottom: 24px;
+      font-size: 12px;
+      color: rgba(186, 212, 255, 0.55);
+      pointer-events: none;
+      transition: opacity 380ms ease;
+    }
+
+    .shortcut-hint.light { color: rgba(51, 65, 85, 0.58); }
+    .shortcut-hint.idle,
+    .shortcut-hint.hidden { opacity: 0; }
+
+    @media (max-width: 720px) {
+      .shortcut-hint { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="splash-root">
+    <canvas id="ag-canvas"></canvas>
+
+    <div id="dock" class="dock" role="toolbar" aria-label="Boot Controls">
+      <button id="btn-replay" class="primary" type="button" title="Replay (Space / R)">Replay</button>
+      <button id="btn-sound" type="button" aria-pressed="false" title="Toggle Sound (M)">Sound Off</button>
+      <div class="dock-sep" aria-hidden="true"></div>
+      <button type="button" data-theme="cosmos" class="theme-btn active">Cosmos</button>
+      <button type="button" data-theme="studio" class="theme-btn">Studio</button>
+      <button type="button" data-theme="warp" class="theme-btn">Warp</button>
+      <div class="dock-sep" aria-hidden="true"></div>
+      <button id="btn-fullscreen" type="button" title="Fullscreen (F)">Fullscreen</button>
+    </div>
+
+    <div id="shortcut-hint" class="shortcut-hint">
+      Space Replay · M Sound · 1/2/3 Theme · F Fullscreen
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.getElementById('splash-root');
+      const canvas = document.getElementById('ag-canvas');
+      const ctx = canvas.getContext('2d');
+      const dock = document.getElementById('dock');
+      const shortcutHint = document.getElementById('shortcut-hint');
+      const btnReplay = document.getElementById('btn-replay');
+      const btnSound = document.getElementById('btn-sound');
+      const btnFullscreen = document.getElementById('btn-fullscreen');
+      const themeBtns = Array.from(document.querySelectorAll('.theme-btn'));
+
+      const params = new URLSearchParams(window.location.search);
+      const minimalMode = params.get('minimal') === '1';
+      if (minimalMode) {
+        dock.classList.add('hidden');
+        shortcutHint.classList.add('hidden');
+      }
+
+      const PALETTES = {
+        cosmos: {
+          isLight: false,
+          bgInner: '#0c1326',
+          bgOuter: '#04060d',
+          nebulaA: 'rgba(66, 133, 244, 0.17)',
+          nebulaB: 'rgba(139, 92, 246, 0.15)',
+          nebulaC: 'rgba(34, 211, 238, 0.12)',
+          gridStroke: [110, 175, 255],
+          gridAlpha: 0.24,
+          beamColor: [56, 189, 248],
+          ringPrimary: '#38bdf8',
+          ringSecondary: '#818cf8',
+          ringGlow: 'rgba(56, 189, 248, 0.55)',
+          wingTop: '#f8fafc',
+          wingMid: '#7dd3fc',
+          wingBot: '#4f46e5',
+          wingFacetShade: 'rgba(15, 23, 42, 0.24)',
+          wingEdge: 'rgba(255, 255, 255, 0.88)',
+          coreInner: '#ffffff',
+          coreMid: '#38bdf8',
+          coreOuter: 'rgba(99, 102, 241, 0)',
+          titleColor: '#f8fafc',
+          titleSheen: '#7dd3fc',
+          subtitleColor: 'rgba(186, 212, 255, 0.82)',
+          hudColor: 'rgba(165, 200, 255, 0.88)',
+          hudAccent: '#38bdf8',
+          particleColors: ['#e0f2fe', '#38bdf8', '#818cf8', '#c084fc', '#60a5fa'],
+          shockColors: ['rgba(56,189,248,', 'rgba(167,139,250,', 'rgba(248,250,252,'],
+          blendMode: 'lighter'
+        },
+        studio: {
+          isLight: true,
+          bgInner: '#ffffff',
+          bgOuter: '#e9f0fa',
+          nebulaA: 'rgba(59, 130, 246, 0.13)',
+          nebulaB: 'rgba(139, 92, 246, 0.10)',
+          nebulaC: 'rgba(14, 165, 233, 0.11)',
+          gridStroke: [59, 110, 210],
+          gridAlpha: 0.19,
+          beamColor: [37, 99, 235],
+          ringPrimary: '#2563eb',
+          ringSecondary: '#7c3aed',
+          ringGlow: 'rgba(37, 99, 235, 0.34)',
+          wingTop: '#0f172a',
+          wingMid: '#1d4ed8',
+          wingBot: '#6366f1',
+          wingFacetShade: 'rgba(255, 255, 255, 0.2)',
+          wingEdge: 'rgba(255, 255, 255, 0.92)',
+          coreInner: '#ffffff',
+          coreMid: '#2563eb',
+          coreOuter: 'rgba(99, 102, 241, 0)',
+          titleColor: '#0f172a',
+          titleSheen: '#2563eb',
+          subtitleColor: 'rgba(51, 65, 85, 0.85)',
+          hudColor: 'rgba(30, 58, 138, 0.82)',
+          hudAccent: '#2563eb',
+          particleColors: ['#2563eb', '#0284c7', '#6366f1', '#7c3aed', '#0ea5e9'],
+          shockColors: ['rgba(37,99,235,', 'rgba(124,58,237,', 'rgba(14,165,233,'],
+          blendMode: 'source-over'
+        },
+        warp: {
+          isLight: false,
+          bgInner: '#150828',
+          bgOuter: '#04020a',
+          nebulaA: 'rgba(236, 72, 153, 0.19)',
+          nebulaB: 'rgba(34, 211, 238, 0.16)',
+          nebulaC: 'rgba(168, 85, 247, 0.17)',
+          gridStroke: [217, 70, 239],
+          gridAlpha: 0.26,
+          beamColor: [34, 211, 238],
+          ringPrimary: '#00f5ff',
+          ringSecondary: '#f472b6',
+          ringGlow: 'rgba(244, 114, 182, 0.58)',
+          wingTop: '#fff7ed',
+          wingMid: '#22d3ee',
+          wingBot: '#ec4899',
+          wingFacetShade: 'rgba(20, 8, 38, 0.25)',
+          wingEdge: 'rgba(255, 255, 255, 0.94)',
+          coreInner: '#ffffff',
+          coreMid: '#f472b6',
+          coreOuter: 'rgba(34, 211, 238, 0)',
+          titleColor: '#fdf4ff',
+          titleSheen: '#00f5ff',
+          subtitleColor: 'rgba(244, 200, 255, 0.84)',
+          hudColor: 'rgba(240, 171, 252, 0.9)',
+          hudAccent: '#00f5ff',
+          particleColors: ['#00f5ff', '#f472b6', '#c084fc', '#fde047', '#ffffff'],
+          shockColors: ['rgba(0,245,255,', 'rgba(244,114,182,', 'rgba(253,224,71,'],
+          blendMode: 'lighter'
+        }
+      };
+
+      const initialTheme = PALETTES[params.get('theme')] ? params.get('theme') : 'cosmos';
+      let activeTheme = initialTheme;
+      let width = window.innerWidth;
+      let height = window.innerHeight;
+      let dpr = 1;
+      let soundEnabled = false;
+      let audioCtx = null;
+
+      let startTime = performance.now();
+      let lastFrame = startTime;
+      let elapsed = 0;
+      let inversionPulseFired = false;
+      let readyEventFired = false;
+      let idleTimer = null;
+
+      const pointer = { x: 0, y: 0, active: false, smoothTiltX: 0, smoothTiltY: 0 };
+      const pulses = [];
+      let particles = [];
+      let orbiters = [];
+
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+      const easeInOutCubic = (t) => {
+        const x = clamp(t, 0, 1);
+        return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+      };
+      const easeOutExpo = (t) => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * clamp(t, 0, 1)));
+      const easeOutBack = (t) => {
+        const x = clamp(t, 0, 1);
+        const c1 = 1.70158;
+        const c3 = c1 + 1;
+        return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+      };
+
+      function bumpDockActivity() {
+        if (minimalMode) return;
+        dock.classList.remove('idle');
+        shortcutHint.classList.remove('idle');
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          dock.classList.add('idle');
+          shortcutHint.classList.add('idle');
+        }, 4200);
+      }
+
+      function applyTheme(name) {
+        if (!PALETTES[name]) return;
+        activeTheme = name;
+        const pal = PALETTES[name];
+        document.body.style.background = pal.bgOuter;
+        dock.classList.toggle('light', pal.isLight);
+        shortcutHint.classList.toggle('light', pal.isLight);
+        themeBtns.forEach((b) => b.classList.toggle('active', b.dataset.theme === name));
+      }
+
+      function ensureAudio() {
+        if (!audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return null;
+          audioCtx = new AC();
+        }
+        if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+        return audioCtx;
+      }
+
+      function playBootSoundscape() {
+        if (!soundEnabled) return;
+        const ac = ensureAudio();
+        if (!ac) return;
+        const now = ac.currentTime + 0.02;
+
+        const sub = ac.createOscillator();
+        const subGain = ac.createGain();
+        sub.type = 'sine';
+        sub.frequency.setValueAtTime(64, now);
+        sub.frequency.exponentialRampToValueAtTime(38, now + 0.85);
+        subGain.gain.setValueAtTime(0.0001, now);
+        subGain.gain.exponentialRampToValueAtTime(0.15, now + 0.35);
+        subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.98);
+        sub.connect(subGain).connect(ac.destination);
+        sub.start(now);
+        sub.stop(now + 1.02);
+
+        const invT = now + 0.88;
+        const sweep = ac.createOscillator();
+        const sweepFilter = ac.createBiquadFilter();
+        const sweepGain = ac.createGain();
+        sweep.type = 'triangle';
+        sweep.frequency.setValueAtTime(140, invT);
+        sweep.frequency.exponentialRampToValueAtTime(660, invT + 0.55);
+        sweepFilter.type = 'bandpass';
+        sweepFilter.frequency.setValueAtTime(420, invT);
+        sweepFilter.frequency.exponentialRampToValueAtTime(2200, invT + 0.55);
+        sweepFilter.Q.value = 3.2;
+        sweepGain.gain.setValueAtTime(0.0001, invT);
+        sweepGain.gain.exponentialRampToValueAtTime(0.13, invT + 0.09);
+        sweepGain.gain.exponentialRampToValueAtTime(0.0001, invT + 0.72);
+        sweep.connect(sweepFilter).connect(sweepGain).connect(ac.destination);
+        sweep.start(invT);
+        sweep.stop(invT + 0.76);
+
+        const chordFreqs = [293.66, 440.0, 554.37, 659.25, 880.0];
+        chordFreqs.forEach((freq, idx) => {
+          const t0 = now + 1.18 + idx * 0.11;
+          const osc = ac.createOscillator();
+          const gain = ac.createGain();
+          const filter = ac.createBiquadFilter();
+          osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+          osc.frequency.setValueAtTime(freq, t0);
+          osc.frequency.exponentialRampToValueAtTime(freq * 1.003, t0 + 1.8);
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(1650, t0);
+          gain.gain.setValueAtTime(0.0001, t0);
+          gain.gain.exponentialRampToValueAtTime(0.038 / (1 + idx * 0.18), t0 + 0.25);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.15);
+          osc.connect(filter).connect(gain).connect(ac.destination);
+          osc.start(t0);
+          osc.stop(t0 + 2.25);
+        });
+      }
+
+      function playPulseChime(nx) {
+        if (!soundEnabled) return;
+        const ac = ensureAudio();
+        if (!ac) return;
+        const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+        const freq = scale[Math.floor(clamp(nx, 0, 0.999) * scale.length)];
+        const now = ac.currentTime;
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.5, now + 0.26);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.exponentialRampToValueAtTime(0.06, now + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.45);
+        osc.connect(gain).connect(ac.destination);
+        osc.start(now);
+        osc.stop(now + 0.48);
+      }
+
+      function setSound(enabled, replayNow = false) {
+        soundEnabled = Boolean(enabled);
+        btnSound.setAttribute('aria-pressed', String(soundEnabled));
+        btnSound.textContent = soundEnabled ? 'Sound On' : 'Sound Off';
+        btnSound.classList.toggle('active', soundEnabled);
+        if (soundEnabled) {
+          ensureAudio();
+          if (replayNow) restartBoot(true);
+        }
+      }
+
+      function initEntities() {
+        const count = Math.min(200, Math.max(95, Math.round((width * height) / 7200)));
+        particles = [];
+        for (let i = 0; i < count; i++) {
+          const isShard = i < count * 0.42;
+          particles.push({
+            x: Math.random() * width,
+            y: height * (0.42 + Math.random() * 0.58),
+            vx: (Math.random() - 0.5) * 20,
+            vy: (Math.random() - 0.5) * 14,
+            size: isShard ? 2.0 + Math.random() * 3.0 : 0.9 + Math.random() * 2.0,
+            buoyancy: 32 + Math.random() * 78,
+            phase: Math.random() * Math.PI * 2,
+            spin: (Math.random() - 0.5) * 2.4,
+            angle: Math.random() * Math.PI * 2,
+            colorIdx: Math.floor(Math.random() * 5),
+            isShard,
+            alpha: 0.35 + Math.random() * 0.65
+          });
+        }
+
+        orbiters = [];
+        for (let i = 0; i < 12; i++) {
+          orbiters.push({
+            angle: (i / 12) * Math.PI * 2,
+            speed: (0.68 + Math.random() * 0.55) * (i % 2 === 0 ? 1 : -0.82),
+            radiusMul: 0.82 + Math.random() * 0.44,
+            tiltOffset: (Math.random() - 0.5) * 0.36,
+            size: 1.6 + Math.random() * 2.2,
+            colorIdx: i % 5
+          });
+        }
+      }
+
+      function spawnPulse(x, y, maxR, strong = false) {
+        pulses.push({ x, y, age: 0, duration: strong ? 1.45 : 0.95, maxR, strong });
+      }
+
+      function restartBoot(withSound = true) {
+        root.classList.remove('dismissed');
+        startTime = performance.now();
+        lastFrame = startTime;
+        elapsed = 0;
+        inversionPulseFired = false;
+        readyEventFired = false;
+        pulses.length = 0;
+        initEntities();
+        if (withSound && soundEnabled) playBootSoundscape();
+      }
+
+      function resize() {
+        width = Math.max(320, window.innerWidth);
+        height = Math.max(320, window.innerHeight);
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (particles.length === 0) initEntities();
+      }
+
+      function getScale() {
+        return clamp(Math.min(width, height) / 520, 0.78, 1.48);
+      }
+
+      function getGravityAt(t) {
+        if (t < 0.35) return 1.0;
+        if (t < 0.88) return 1.0 - easeInOutCubic((t - 0.35) / 0.53);
+        if (t < 1.25) return -1.28 * easeOutCubic((t - 0.88) / 0.37);
+        if (t < 2.15) return lerp(-1.28, -1.0, easeInOutCubic((t - 1.25) / 0.90));
+        return -1.0 + Math.sin((t - 2.15) * 1.4) * 0.02;
+      }
+
+      function getEmblemPosition(t) {
+        const startY = height * 0.74;
+        const targetY = height * 0.39;
+        const cx = width * 0.5 + pointer.smoothTiltX * 22;
+        if (t < 0.92) return { x: width * 0.5, y: startY };
+        const liftProg = clamp((t - 0.92) / 1.35, 0, 1);
+        const idleBob = t > 1.8 ? Math.sin((t - 1.8) * 2.15) * 8 * clamp((t - 1.8) / 0.9, 0, 1) : 0;
+        const cy = lerp(startY, targetY, easeOutBack(liftProg)) + idleBob + pointer.smoothTiltY * 14;
+        return { x: cx, y: cy };
+      }
+
+      function drawBackground(pal, t, gVal) {
+        const cx = width * 0.5;
+        const cy = height * 0.44;
+        const maxDim = Math.max(width, height);
+
+        const bgGrad = ctx.createRadialGradient(cx, cy, maxDim * 0.04, cx, cy, maxDim * 0.82);
+        bgGrad.addColorStop(0, pal.bgInner);
+        bgGrad.addColorStop(1, pal.bgOuter);
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, width, height);
+
+        const auraScale = clamp((t - 0.5) / 1.8, 0.35, 1);
+        const driftX = Math.sin(t * 0.45) * 38 + pointer.smoothTiltX * 30;
+        const driftY = Math.cos(t * 0.38) * 24 + pointer.smoothTiltY * 18;
+
+        const blobs = [
+          { x: cx - width * 0.18 + driftX, y: cy - height * 0.06 + driftY, r: maxDim * 0.45 * auraScale, color: pal.nebulaA },
+          { x: cx + width * 0.2 - driftX * 0.7, y: cy + height * 0.08 - driftY * 0.6, r: maxDim * 0.43 * auraScale, color: pal.nebulaB },
+          { x: cx + driftX * 0.4, y: height * 0.72 - clamp(-gVal, 0, 1) * 55, r: maxDim * 0.38 * auraScale, color: pal.nebulaC }
+        ];
+
+        for (const b of blobs) {
+          const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, Math.max(10, b.r));
+          g.addColorStop(0, b.color);
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, width, height);
+        }
+      }
+
+      function drawGravityGrid(pal, t, gVal) {
+        const cx = width * 0.5 + pointer.smoothTiltX * 20;
+        const horizonY = height * 0.62;
+        const cols = width < 640 ? 12 : 20;
+        const rows = 9;
+        const gridFade = t < 0.2 ? t / 0.2 : (t > 2.6 ? lerp(1, 0.5, clamp((t - 2.6) / 1.4, 0, 1)) : 1);
+        const rippleAge = t - 0.88;
+        const [r, g, b] = pal.gridStroke;
+
+        function project(ix, iz) {
+          const persp = 0.34 + iz * 0.88;
+          const x = cx + ix * width * 0.58 * persp;
+          const baseY = horizonY + iz * height * 0.42;
+
+          const dx = ix;
+          const dz = (iz - 0.48) * 1.4;
+          const dist2 = dx * dx + dz * dz;
+          const dist = Math.sqrt(dist2);
+          const well = Math.exp(-dist2 * 3.8);
+
+          let dy = gVal * (height * 0.115) * well * persp;
+          if (rippleAge > 0 && rippleAge < 2.2) {
+            const waveFront = rippleAge * 1.45;
+            const env = Math.exp(-Math.pow((dist - waveFront) * 3.8, 2)) * Math.exp(-rippleAge * 1.4);
+            dy -= Math.sin((dist - waveFront) * 16) * (height * 0.055) * env * persp;
+          }
+          return { x, y: baseY + dy };
+        }
+
+        ctx.save();
+        ctx.lineWidth = 1;
+
+        for (let rIdx = 0; rIdx <= rows; rIdx++) {
+          const iz = rIdx / rows;
+          const alpha = pal.gridAlpha * gridFade * (0.24 + iz * 0.76);
+          ctx.strokeStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+          ctx.beginPath();
+          for (let s = 0; s <= 32; s++) {
+            const p = project((s / 32) * 2 - 1, iz);
+            if (s === 0) ctx.moveTo(p.x, p.y);
+            else ctx.lineTo(p.x, p.y);
+          }
+          ctx.stroke();
+        }
+
+        for (let cIdx = 0; cIdx <= cols; cIdx++) {
+          const ix = (cIdx / cols) * 2 - 1;
+          const alpha = pal.gridAlpha * gridFade * (1 - Math.abs(ix) * 0.55);
+          ctx.strokeStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+          ctx.beginPath();
+          for (let s = 0; s <= 18; s++) {
+            const p = project(ix, s / 18);
+            if (s === 0) ctx.moveTo(p.x, p.y);
+            else ctx.lineTo(p.x, p.y);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      function drawAscensionBeam(pal, t, emblemX, emblemY) {
+        if (t < 0.85) return;
+        const scale = getScale();
+        const riseIn = easeOutCubic((t - 0.85) / 0.75);
+        const settleFade = t > 2.4 ? lerp(1, 0.3, easeInOutCubic((t - 2.4) / 1.4)) : 1;
+        const alpha = 0.24 * riseIn * settleFade;
+        const [r, g, b] = pal.beamColor;
+
+        ctx.save();
+        const beamGrad = ctx.createLinearGradient(emblemX, height, emblemX, emblemY - 110 * scale);
+        beamGrad.addColorStop(0, `rgba(${r},${g},${b},0)`);
+        beamGrad.addColorStop(0.35, `rgba(${r},${g},${b},${alpha.toFixed(3)})`);
+        beamGrad.addColorStop(0.75, `rgba(${r},${g},${b},${(alpha * 0.45).toFixed(3)})`);
+        beamGrad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+
+        const topW = (26 + riseIn * 36) * scale;
+        const botW = (80 + riseIn * 100) * scale;
+        ctx.fillStyle = beamGrad;
+        ctx.beginPath();
+        ctx.moveTo(emblemX - topW, emblemY - 28 * scale);
+        ctx.lineTo(emblemX + topW, emblemY - 28 * scale);
+        ctx.lineTo(emblemX + botW, height + 10);
+        ctx.lineTo(emblemX - botW, height + 10);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function updateAndDrawParticles(pal, dt, t, gVal, emblemX, emblemY) {
+        const cx = width * 0.5;
+        const wellY = height * 0.76;
+        const isZeroFreeze = t >= 0.78 && t < 0.92;
+        const inverted = t >= 0.92;
+
+        ctx.save();
+        ctx.globalCompositeOperation = pal.blendMode;
+
+        for (const p of particles) {
+          if (!inverted) {
+            if (isZeroFreeze) {
+              p.vx *= Math.pow(0.08, dt);
+              p.vy *= Math.pow(0.08, dt);
+            } else {
+              const dx = cx - p.x;
+              const dy = wellY - p.y;
+              const dist = Math.hypot(dx, dy) + 40;
+              p.vx += (dx / dist) * 68 * dt;
+              p.vy += ((dy / dist) * 58 + 38 * gVal) * dt;
+              p.vx *= Math.pow(0.55, dt);
+              p.vy *= Math.pow(0.55, dt);
+            }
+          } else {
+            const burst = t < 1.35 ? 2.4 : 1.0;
+            const swirl = Math.sin(t * 1.6 + p.phase) * 20;
+            p.vx += (swirl - p.vx * 0.9) * dt;
+            p.vy += (-p.buoyancy * burst - p.vy * 1.1) * dt;
+
+            const ex = p.x - emblemX;
+            const ey = p.y - emblemY;
+            const ed = Math.hypot(ex, ey) + 1;
+            if (ed < 165) {
+              p.vx += (-ey / ed) * 28 * dt;
+              p.vy += (ex / ed) * 14 * dt;
+            }
+          }
+
+          if (pointer.active) {
+            const dx = p.x - pointer.x;
+            const dy = p.y - pointer.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist < 140 && dist > 1) {
+              const force = (1 - dist / 140) * 380;
+              p.vx += (dx / dist) * force * dt;
+              p.vy += (dy / dist) * force * dt;
+            }
+          }
+
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.angle += p.spin * dt;
+
+          if (inverted && p.y < -25) {
+            p.y = height + 15 + Math.random() * 30;
+            p.x = Math.random() * width;
+            p.vy = -p.buoyancy * 0.55;
+          }
+          if (p.x < -25) p.x = width + 22;
+          if (p.x > width + 25) p.x = -22;
+
+          const speed = Math.hypot(p.vx, p.vy);
+          const color = pal.particleColors[p.colorIdx];
+          const twinkle = 0.68 + 0.32 * Math.sin(t * 3.4 + p.phase);
+          const fadeEdge = clamp(Math.min(p.y / 44, (height - p.y) / 36), 0.15, 1);
+
+          ctx.globalAlpha = p.alpha * twinkle * fadeEdge;
+          ctx.fillStyle = color;
+
+          if (p.isShard) {
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.rotate(p.angle);
+            const stretch = inverted ? clamp(1 + speed / 150, 1, 2.35) : 1;
+            const s = p.size;
+            ctx.beginPath();
+            ctx.moveTo(0, -s * stretch);
+            ctx.lineTo(s * 0.65, 0);
+            ctx.lineTo(0, s * stretch);
+            ctx.lineTo(-s * 0.65, 0);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+          } else {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+
+      function drawPulses(pal, dt) {
+        for (let i = pulses.length - 1; i >= 0; i--) {
+          const pl = pulses[i];
+          pl.age += dt;
+          if (pl.age >= pl.duration) {
+            pulses.splice(i, 1);
+            continue;
+          }
+          const prog = easeOutExpo(pl.age / pl.duration);
+          const fade = Math.pow(1 - pl.age / pl.duration, 1.6);
+          const baseR = prog * pl.maxR;
+
+          ctx.save();
+          const offsets = pl.strong ? [0, -7, 7] : [0, -3.5];
+          offsets.forEach((off, idx) => {
+            const rad = Math.max(2, baseR + off);
+            ctx.strokeStyle = `${pal.shockColors[idx % pal.shockColors.length]}${(fade * (idx === 0 ? 0.85 : 0.45)).toFixed(3)})`;
+            ctx.lineWidth = (pl.strong ? 2.8 : 1.9) * (1 - prog * 0.55);
+            ctx.beginPath();
+            ctx.arc(pl.x, pl.y, rad, 0, Math.PI * 2);
+            ctx.stroke();
+          });
+          ctx.restore();
+        }
+      }
+
+      function drawGravitySingularity(pal, t) {
+        if (t > 1.35) return;
+        const scale = getScale();
+        const cx = width * 0.5;
+        const cy = height * 0.74;
+        let radius = 14 * scale;
+        let alpha = 1;
+
+        if (t < 0.88) {
+          const compress = easeInOutCubic(t / 0.88);
+          radius = (lerp(26, 7, compress) + Math.sin(t * 28) * 1.5) * scale;
+          alpha = clamp(t / 0.25, 0, 1);
+        } else {
+          const flash = (t - 0.88) / 0.47;
+          radius = lerp(7, 90, easeOutExpo(flash)) * scale;
+          alpha = 1 - easeOutCubic(flash);
+        }
+
+        ctx.save();
+        ctx.globalAlpha = clamp(alpha, 0, 1);
+        const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(8, radius * 2.4));
+        grad.addColorStop(0, pal.coreInner);
+        grad.addColorStop(0.32, pal.coreMid);
+        grad.addColorStop(1, pal.coreOuter);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius * 2.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawOrbitalRingPass(pal, cx, cy, scale, t, frontPass) {
+        const ringProg = easeOutCubic((t - 1.25) / 1.1);
+        if (ringProg <= 0.001) return;
+
+        const rx = 74 * scale;
+        const ry = 23 * scale;
+        const tilt = -0.26 + Math.sin(t * 0.85) * 0.05 + pointer.smoothTiltX * 0.14;
+        const arcSpan = Math.PI * 2 * ringProg;
+
+        ctx.save();
+        ctx.translate(cx, cy + 8 * scale);
+        ctx.rotate(tilt);
+
+        const startA = frontPass ? 0 : Math.PI;
+        const endA = frontPass ? Math.min(Math.PI, arcSpan) : Math.min(Math.PI * 2, Math.max(Math.PI, arcSpan));
+
+        if (endA > startA) {
+          const ringGrad = ctx.createLinearGradient(-rx, 0, rx, 0);
+          ringGrad.addColorStop(0, pal.ringSecondary);
+          ringGrad.addColorStop(0.5, pal.ringPrimary);
+          ringGrad.addColorStop(1, pal.ringSecondary);
+
+          ctx.strokeStyle = ringGrad;
+          ctx.lineWidth = (frontPass ? 2.4 : 1.5) * scale;
+          ctx.globalAlpha = (frontPass ? 0.92 : 0.42) * ringProg;
+          ctx.shadowColor = pal.ringGlow;
+          ctx.shadowBlur = frontPass ? 14 : 5;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rx, ry, 0, startA, endA);
+          ctx.stroke();
+        }
+
+        const beadAngle = (t * 2.15) % (Math.PI * 2);
+        if ((Math.sin(beadAngle) >= 0) === frontPass && ringProg > 0.65) {
+          const bx = Math.cos(beadAngle) * rx;
+          const by = Math.sin(beadAngle) * ry;
+          ctx.shadowBlur = 18;
+          ctx.shadowColor = pal.ringPrimary;
+          ctx.fillStyle = pal.coreInner;
+          ctx.globalAlpha = clamp((ringProg - 0.65) / 0.35, 0, 1);
+          ctx.beginPath();
+          ctx.arc(bx, by, 3.5 * scale, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (ringProg > 0.35) {
+          const orbAlpha = clamp((ringProg - 0.35) / 0.5, 0, 1);
+          for (const o of orbiters) {
+            const a = o.angle + t * o.speed;
+            if ((Math.sin(a) >= 0) !== frontPass) continue;
+            const ox = Math.cos(a) * rx * o.radiusMul;
+            const oy = Math.sin(a) * ry * (o.radiusMul + 0.35) + Math.cos(a * 2) * 6 * o.tiltOffset * scale;
+            ctx.shadowBlur = 7;
+            ctx.shadowColor = pal.particleColors[o.colorIdx];
+            ctx.fillStyle = pal.particleColors[o.colorIdx];
+            ctx.globalAlpha = orbAlpha * (frontPass ? 0.85 : 0.42);
+            ctx.beginPath();
+            ctx.arc(ox, oy, o.size * scale * (frontPass ? 1 : 0.78), 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+
+      function traceWing(sign, foldOffset) {
+        const ox = -sign * foldOffset;
+        ctx.beginPath();
+        ctx.moveTo(ox + sign * 2, -46);
+        ctx.bezierCurveTo(ox + sign * 18, -18, ox + sign * 32, 12, ox + sign * 40, 36);
+        ctx.quadraticCurveTo(ox + sign * 28, 34, ox + sign * 20, 26);
+        ctx.bezierCurveTo(ox + sign * 14, 12, ox + sign * 8, -4, ox + sign * 2, -19);
+        ctx.closePath();
+      }
+
+      function drawEmblem(pal, t, pos) {
+        if (t < 0.92) return;
+
+        const scale = getScale();
+        const unfurl = easeOutCubic((t - 1.05) / 0.95);
+        const cx = pos.x;
+        const cy = pos.y;
+
+        ctx.save();
+        const haloR = (72 + Math.sin(t * 2.6) * 6) * scale;
+        const halo = ctx.createRadialGradient(cx, cy + 4 * scale, 4, cx, cy + 4 * scale, haloR);
+        halo.addColorStop(0, pal.ringGlow);
+        halo.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalAlpha = 0.56 * easeOutCubic((t - 0.92) / 0.6);
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(cx, cy + 4 * scale, haloR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        drawOrbitalRingPass(pal, cx, cy, scale, t, false);
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        const emblemScale = scale * lerp(0.32, 1.05, easeOutCubic((t - 0.92) / 0.8));
+        ctx.scale(emblemScale, emblemScale);
+        const baseAlpha = clamp((t - 0.92) / 0.35, 0, 1);
+        ctx.globalAlpha = baseAlpha;
+        ctx.transform(1, pointer.smoothTiltY * 0.04, pointer.smoothTiltX * 0.06, 1, 0, 0);
+
+        const wingGrad = ctx.createLinearGradient(0, -48, 0, 40);
+        wingGrad.addColorStop(0, pal.wingTop);
+        wingGrad.addColorStop(0.52, pal.wingMid);
+        wingGrad.addColorStop(1, pal.wingBot);
+
+        const foldOffset = (1 - unfurl) * 14;
+        const sweepCycle = t < 3.5 ? (t - 1.85) / 0.85 : ((t - 3.5) % 5.5) / 0.85;
+        const hasSweep = sweepCycle >= 0 && sweepCycle <= 1;
+        const sx = hasSweep ? lerp(-58, 58, easeInOutCubic(sweepCycle)) : 0;
+
+        [-1, 1].forEach((sign) => {
+          ctx.save();
+          traceWing(sign, foldOffset);
+          ctx.fillStyle = wingGrad;
+          ctx.shadowColor = pal.ringGlow;
+          ctx.shadowBlur = 20;
+          ctx.fill();
+
+          ctx.shadowBlur = 0;
+          ctx.clip();
+
+          const ox = -sign * foldOffset;
+          ctx.fillStyle = pal.wingFacetShade;
+          ctx.beginPath();
+          ctx.moveTo(ox + sign * 2, -46);
+          ctx.lineTo(ox + sign * 27, 32);
+          ctx.lineTo(ox + sign * 18, 28);
+          ctx.lineTo(ox + sign * 2, -19);
+          ctx.closePath();
+          ctx.fill();
+
+          if (hasSweep) {
+            const sheen = ctx.createLinearGradient(sx - 16, -48, sx + 16, 38);
+            sheen.addColorStop(0, 'rgba(255,255,255,0)');
+            sheen.addColorStop(0.5, 'rgba(255,255,255,0.72)');
+            sheen.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = sheen;
+            ctx.fillRect(-52, -52, 104, 96);
+          }
+          ctx.restore();
+
+          ctx.save();
+          traceWing(sign, foldOffset);
+          ctx.strokeStyle = pal.wingEdge;
+          ctx.lineWidth = 1.2;
+          ctx.globalAlpha = baseAlpha * 0.84;
+          ctx.stroke();
+          ctx.restore();
+        });
+
+        if (unfurl > 0.45) {
+          ctx.save();
+          ctx.globalAlpha = baseAlpha * clamp((unfurl - 0.45) / 0.55, 0, 1);
+          ctx.fillStyle = pal.coreInner;
+          ctx.beginPath();
+          ctx.moveTo(0, -51);
+          ctx.lineTo(4.5, -42);
+          ctx.lineTo(0, -37);
+          ctx.lineTo(-4.5, -42);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+
+        const orbY = 12 + Math.sin(t * 3.1 - 0.8) * 3.4;
+        const orbR = 9.8 * easeOutBack((t - 1.18) / 0.65);
+
+        if (orbR > 0.5) {
+          const glow = ctx.createRadialGradient(0, orbY, 1, 0, orbY, orbR * 2.7);
+          glow.addColorStop(0, pal.coreInner);
+          glow.addColorStop(0.35, pal.coreMid);
+          glow.addColorStop(1, pal.coreOuter);
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(0, orbY, orbR * 2.7, 0, Math.PI * 2);
+          ctx.fill();
+
+          const sphere = ctx.createRadialGradient(-orbR * 0.3, orbY - orbR * 0.32, 1, 0, orbY, orbR);
+          sphere.addColorStop(0, '#ffffff');
+          sphere.addColorStop(0.55, pal.coreMid);
+          sphere.addColorStop(1, pal.wingBot);
+          ctx.fillStyle = sphere;
+          ctx.beginPath();
+          ctx.arc(0, orbY, orbR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        drawOrbitalRingPass(pal, cx, cy, scale, t, true);
+      }
+
+      function drawWordmarkAndHUD(pal, t, gVal) {
+        const scale = getScale();
+        const isNarrow = width < 520;
+        const cx = width * 0.5;
+
+        ctx.save();
+        ctx.font = '600 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+
+        const hudY = 28;
+        const hudX = 24;
+        const dotColor = t < 0.88 ? '#f59e0b' : (t < 1.15 ? '#ffffff' : pal.hudAccent);
+        ctx.fillStyle = dotColor;
+        ctx.globalAlpha = 0.65 + 0.35 * Math.sin(t * 6);
+        ctx.beginPath();
+        ctx.arc(hudX + 4, hudY, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = 0.92;
+        ctx.fillStyle = pal.hudColor;
+        const gSign = gVal > 0.005 ? '+' : (gVal < -0.005 ? '' : ' ');
+        const statusLabel = t < 0.86 ? 'GRAVITY WELL' : (t < 1.12 ? 'ZERO-G LOCK' : 'ANTIGRAVITY');
+        ctx.fillText(`${statusLabel}  ${gSign}${gVal.toFixed(2)} G`, hudX + 16, hudY);
+
+        if (!isNarrow) {
+          const pct = Math.min(100, Math.round(easeOutCubic(t / 3.45) * 100));
+          ctx.textAlign = 'right';
+          ctx.fillStyle = pct >= 100 ? pal.hudAccent : pal.hudColor;
+          ctx.fillText(pct >= 100 ? 'READY // 100%' : `BOOT // ${String(pct).padStart(2, '0')}%`, width - 24, hudY);
+        }
+        ctx.restore();
+
+        if (t < 2.05) return;
+
+        const letters = 'ANTIGRAVITY'.split('');
+        const fontSize = Math.round(clamp(28 * scale, 22, 42));
+        const baseY = height * 0.685;
+        const letterSpacing = lerp(16 * scale, 10 * scale, easeOutCubic((t - 2.05) / 1.15));
+
+        ctx.save();
+        ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        const widths = letters.map((ch) => ctx.measureText(ch).width);
+        const totalW = widths.reduce((a, b) => a + b, 0) + letterSpacing * (letters.length - 1);
+        let cursorX = cx - totalW / 2;
+
+        const sheenT = (t - 2.92) / 0.85;
+        let textFill = pal.titleColor;
+        if (sheenT >= 0 && sheenT <= 1) {
+          const sx = lerp(cx - totalW * 0.7, cx + totalW * 0.7, easeInOutCubic(sheenT));
+          const textGrad = ctx.createLinearGradient(sx - 56, baseY - 16, sx + 56, baseY + 16);
+          textGrad.addColorStop(0, pal.titleColor);
+          textGrad.addColorStop(0.5, pal.titleSheen);
+          textGrad.addColorStop(1, pal.titleColor);
+          textFill = textGrad;
+        }
+
+        letters.forEach((ch, idx) => {
+          const lt = clamp((t - (2.08 + idx * 0.055)) / 0.52, 0, 1);
+          const ease = easeOutCubic(lt);
+          const w = widths[idx];
+          const lx = cursorX + w / 2;
+          const ly = baseY + (1 - ease) * 24;
+
+          if (lt > 0.001) {
+            ctx.globalAlpha = ease;
+            ctx.fillStyle = textFill;
+            ctx.shadowColor = pal.ringGlow;
+            ctx.shadowBlur = (1 - ease) * 18 + 5;
+            ctx.fillText(ch, lx, ly);
+          }
+          cursorX += w + letterSpacing;
+        });
+        ctx.restore();
+
+        const subProg = easeOutCubic((t - 2.65) / 0.72);
+        if (subProg > 0.001) {
+          ctx.save();
+          const barY = baseY + Math.round(fontSize * 0.82);
+          const barMaxW = Math.min(totalW * 0.8, 320);
+          const barW = barMaxW * easeOutExpo((t - 2.55) / 0.95);
+
+          const barGrad = ctx.createLinearGradient(cx - barW / 2, barY, cx + barW / 2, barY);
+          barGrad.addColorStop(0, 'rgba(56,189,248,0)');
+          barGrad.addColorStop(0.2, pal.ringSecondary);
+          barGrad.addColorStop(0.5, pal.ringPrimary);
+          barGrad.addColorStop(0.8, pal.ringSecondary);
+          barGrad.addColorStop(1, 'rgba(56,189,248,0)');
+
+          ctx.globalAlpha = subProg * 0.92;
+          ctx.fillStyle = barGrad;
+          ctx.fillRect(cx - barW / 2, barY, barW, 2);
+
+          const subFont = Math.round(clamp(13 * scale, 12, 16));
+          ctx.font = `500 ${subFont}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = pal.subtitleColor;
+          ctx.globalAlpha = subProg * 0.92;
+          const caption = t >= 3.45 ? 'DEFY GRAVITY · SYSTEM READY' : 'LEVITATION ENGINE · INITIALIZING';
+          ctx.fillText(caption, cx, barY + Math.round(22 * scale) + (1 - subProg) * 10);
+          ctx.restore();
+        }
+      }
+
+      function render(now) {
+        const dt = Math.min((now - lastFrame) / 1000, 0.05);
+        lastFrame = now;
+        elapsed = (now - startTime) / 1000;
+
+        if (elapsed >= 0.88 && !inversionPulseFired) {
+          inversionPulseFired = true;
+          spawnPulse(width * 0.5, height * 0.74, Math.max(width, height) * 0.72, true);
+        }
+
+        if (elapsed >= 3.48 && !readyEventFired) {
+          readyEventFired = true;
+          window.dispatchEvent(new CustomEvent('antigravity:ready', { detail: { theme: activeTheme, elapsed } }));
+        }
+
+        const targetTX = pointer.active ? ((pointer.x / width) * 2 - 1) : 0;
+        const targetTY = pointer.active ? ((pointer.y / height) * 2 - 1) : 0;
+        pointer.smoothTiltX += (targetTX - pointer.smoothTiltX) * Math.min(1, dt * 5.5);
+        pointer.smoothTiltY += (targetTY - pointer.smoothTiltY) * Math.min(1, dt * 5.5);
+
+        const pal = PALETTES[activeTheme];
+        const gVal = getGravityAt(elapsed);
+        const emblemPos = getEmblemPosition(elapsed);
+
+        drawBackground(pal, elapsed, gVal);
+        drawGravityGrid(pal, elapsed, gVal);
+        drawGravitySingularity(pal, elapsed);
+        drawAscensionBeam(pal, elapsed, emblemPos.x, emblemPos.y);
+        updateAndDrawParticles(pal, dt, elapsed, gVal, emblemPos.x, emblemPos.y);
+        drawPulses(pal, dt);
+        drawEmblem(pal, elapsed, emblemPos);
+        drawWordmarkAndHUD(pal, elapsed, gVal);
+
+        requestAnimationFrame(render);
+      }
+
+      btnReplay.addEventListener('click', () => {
+        bumpDockActivity();
+        restartBoot(true);
+      });
+
+      btnSound.addEventListener('click', () => {
+        bumpDockActivity();
+        setSound(!soundEnabled, !soundEnabled);
+      });
+
+      themeBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          bumpDockActivity();
+          applyTheme(btn.dataset.theme);
+        });
+      });
+
+      btnFullscreen.addEventListener('click', () => {
+        bumpDockActivity();
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      });
+
+      document.addEventListener('fullscreenchange', () => {
+        btnFullscreen.textContent = document.fullscreenElement ? 'Exit Full' : 'Fullscreen';
+      });
+
+      canvas.addEventListener('pointermove', (e) => {
+        pointer.x = e.clientX;
+        pointer.y = e.clientY;
+        pointer.active = true;
+        bumpDockActivity();
+      });
+      canvas.addEventListener('pointerleave', () => { pointer.active = false; });
+      canvas.addEventListener('pointerdown', (e) => {
+        pointer.x = e.clientX;
+        pointer.y = e.clientY;
+        pointer.active = true;
+        bumpDockActivity();
+        spawnPulse(pointer.x, pointer.y, Math.min(width, height) * 0.42, false);
+        playPulseChime(pointer.x / Math.max(1, width));
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (e.code === 'Space' || e.key === 'r' || e.key === 'R') {
+          e.preventDefault();
+          restartBoot(true);
+        } else if (e.key === 'm' || e.key === 'M') {
+          setSound(!soundEnabled, false);
+        } else if (e.key === '1') {
+          applyTheme('cosmos');
+        } else if (e.key === '2') {
+          applyTheme('studio');
+        } else if (e.key === '3') {
+          applyTheme('warp');
+        } else if (e.key === 'f' || e.key === 'F') {
+          btnFullscreen.click();
+        }
+      });
+
+      window.addEventListener('resize', resize);
+
+      window.AntigravityBoot = {
+        replay: () => restartBoot(true),
+        setTheme: (name) => applyTheme(name),
+        setSound: (on) => setSound(on, false),
+        dismiss: () => root.classList.add('dismissed')
+      };
+
+      applyTheme(activeTheme);
+      resize();
+      restartBoot(false);
+      bumpDockActivity();
+      requestAnimationFrame(render);
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "targetExe": "auto",
+  "htmlPath": "..\\..\\index.html",
+  "theme": "obsidian",
+  "sound": false,
+  "fullscreen": false,
+  "width": 840,
+  "height": 500,
+  "launchDelayMs": 280,
+  "holdAfterReadyMs": 580,
+  "maxWaitMs": 8500
+}

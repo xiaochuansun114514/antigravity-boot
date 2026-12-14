@@ -1,0 +1,14 @@
+# Compiled native launcher & downloaded WebView2 binaries
+launcher/dist/
+launcher/lib/
+launcher/config.local.json
+
+# Local shortcut backups & OS artifacts
+backup/
+*.lnk
+*.exe
+*.dll
+*.nupkg
+*.zip
+.DS_Store
+Thumbs.db

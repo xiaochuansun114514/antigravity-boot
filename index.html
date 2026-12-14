@@ -1,0 +1,1036 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Antigravity</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    #splash-root {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      transition: opacity 720ms cubic-bezier(0.22, 1, 0.36, 1), transform 720ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    #splash-root.dismissed {
+      opacity: 0;
+      transform: translateY(-22px) scale(1.02);
+      pointer-events: none;
+    }
+
+    #ag-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    .dock {
+      position: fixed;
+      left: 50%;
+      bottom: 28px;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 7px;
+      border-radius: 999px;
+      background: rgba(24, 24, 28, 0.56);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      transition: opacity 420ms ease, transform 420ms ease, background-color 240ms ease, border-color 240ms ease;
+      z-index: 10;
+      max-width: calc(100vw - 24px);
+      overflow-x: auto;
+    }
+
+    .dock.light {
+      background: rgba(255, 255, 255, 0.72);
+      border-color: rgba(15, 23, 42, 0.12);
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+
+    .dock.idle {
+      opacity: 0;
+      transform: translate(-50%, 8px);
+    }
+
+    .dock:hover,
+    .dock:focus-within {
+      opacity: 1 !important;
+      transform: translate(-50%, 0) !important;
+    }
+
+    .dock.hidden { display: none; }
+
+    .dock-sep {
+      width: 1px;
+      height: 14px;
+      background: rgba(148, 163, 184, 0.28);
+      margin: 0 3px;
+      flex-shrink: 0;
+    }
+
+    .dock button {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: rgba(248, 250, 252, 0.85);
+      font-size: 12px;
+      line-height: 1;
+      padding: 7px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, transform 120ms ease;
+    }
+
+    .dock.light button { color: rgba(15, 23, 42, 0.82); }
+    .dock button:hover { background: rgba(255, 255, 255, 0.1); }
+    .dock.light button:hover { background: rgba(15, 23, 42, 0.06); }
+    .dock button:active { transform: scale(0.95); }
+
+    .dock button.active {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .dock.light button.active {
+      background: rgba(15, 23, 42, 0.09);
+      color: #0f172a;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <div id="splash-root">
+    <canvas id="ag-canvas"></canvas>
+
+    <div id="dock" class="dock" role="toolbar" aria-label="Controls">
+      <button id="btn-replay" type="button" title="Replay (Space / R)">Replay</button>
+      <button id="btn-sound" type="button" aria-pressed="false" title="Toggle Sound (M)">Sound Off</button>
+      <div class="dock-sep" aria-hidden="true"></div>
+      <button type="button" data-mode="obsidian" class="mode-btn active">Obsidian</button>
+      <button type="button" data-mode="porcelain" class="mode-btn">Porcelain</button>
+      <button type="button" data-mode="monolineDark" class="mode-btn">Mono Dark</button>
+      <button type="button" data-mode="monolineLight" class="mode-btn">Mono Light</button>
+      <div class="dock-sep" aria-hidden="true"></div>
+      <button id="btn-fullscreen" type="button" title="Fullscreen (F)">Fullscreen</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.getElementById('splash-root');
+      const canvas = document.getElementById('ag-canvas');
+      const ctx = canvas.getContext('2d');
+      const dock = document.getElementById('dock');
+      const btnReplay = document.getElementById('btn-replay');
+      const btnSound = document.getElementById('btn-sound');
+      const btnFullscreen = document.getElementById('btn-fullscreen');
+      const modeBtns = Array.from(document.querySelectorAll('.mode-btn'));
+
+      const params = new URLSearchParams(window.location.search);
+      const splashMode = params.get('splash') === '1';
+      const minimalMode = params.get('minimal') === '1' || splashMode;
+      if (minimalMode) dock.classList.add('hidden');
+      const soundParam = params.get('sound') === '1';
+
+      const THEMES = {
+        obsidian: {
+          isLight: false,
+          bg: '#000000',
+          bgAura: 'rgba(66, 133, 244, 0.065)',
+          heroGrad: ['#e2ecff', '#7bb3ff', '#8b7cf6', '#5eead4', '#ffffff'],
+          counterGrad: ['#a78bfa', '#60a5fa', '#e0f2fe'],
+          vaultGrad: ['#93c5fd', '#ffffff', '#67e8f9'],
+          horizonColor: 'rgba(186, 218, 255, 0.56)',
+          echoColor: 'rgba(219, 234, 254, 0.44)',
+          pulseColor: 'rgba(147, 197, 253, 0.72)',
+          glowColor: 'rgba(110, 175, 255, 0.34)',
+          sheenColor: 'rgba(255, 255, 255, 0.92)',
+          wordColor: 'rgba(248, 250, 252, 0.92)',
+          monoline: false
+        },
+        porcelain: {
+          isLight: true,
+          bg: '#ffffff',
+          bgAura: 'rgba(59, 130, 246, 0.048)',
+          heroGrad: ['#1e293b', '#2563eb', '#6366f1', '#0ea5e9', '#0f172a'],
+          counterGrad: ['#6366f1', '#2563eb', '#0f172a'],
+          vaultGrad: ['#3b82f6', '#0f172a', '#0284c7'],
+          horizonColor: 'rgba(37, 99, 235, 0.42)',
+          echoColor: 'rgba(37, 99, 235, 0.28)',
+          pulseColor: 'rgba(37, 99, 235, 0.48)',
+          glowColor: 'rgba(37, 99, 235, 0.16)',
+          sheenColor: 'rgba(255, 255, 255, 0.9)',
+          wordColor: 'rgba(15, 23, 42, 0.88)',
+          monoline: false
+        },
+        monolineDark: {
+          isLight: false,
+          bg: '#000000',
+          bgAura: 'rgba(255, 255, 255, 0.025)',
+          heroGrad: ['#f8fafc', '#ffffff', '#e2e8f0'],
+          counterGrad: ['#e2e8f0', '#ffffff', '#cbd5e1'],
+          vaultGrad: ['#e2e8f0', '#ffffff', '#e2e8f0'],
+          horizonColor: 'rgba(255, 255, 255, 0.46)',
+          echoColor: 'rgba(255, 255, 255, 0.34)',
+          pulseColor: 'rgba(255, 255, 255, 0.56)',
+          glowColor: 'rgba(255, 255, 255, 0.22)',
+          sheenColor: 'rgba(255, 255, 255, 0.95)',
+          wordColor: 'rgba(255, 255, 255, 0.88)',
+          monoline: true
+        },
+        monolineLight: {
+          isLight: true,
+          bg: '#ffffff',
+          bgAura: 'rgba(15, 23, 42, 0.02)',
+          heroGrad: ['#0f172a', '#1e293b', '#0f172a'],
+          counterGrad: ['#334155', '#0f172a', '#334155'],
+          vaultGrad: ['#1e293b', '#0f172a', '#1e293b'],
+          horizonColor: 'rgba(15, 23, 42, 0.34)',
+          echoColor: 'rgba(15, 23, 42, 0.24)',
+          pulseColor: 'rgba(15, 23, 42, 0.4)',
+          glowColor: 'rgba(15, 23, 42, 0.08)',
+          sheenColor: 'rgba(255, 255, 255, 0.85)',
+          wordColor: 'rgba(15, 23, 42, 0.88)',
+          monoline: true
+        }
+      };
+
+      const themeAliases = { dark: 'obsidian', light: 'porcelain' };
+      const qTheme = themeAliases[params.get('theme')] || params.get('theme');
+      let activeThemeKey = THEMES[qTheme] ? qTheme : 'obsidian';
+      let width = window.innerWidth;
+      let height = window.innerHeight;
+      let dpr = 1;
+      let soundEnabled = false;
+      let audioCtx = null;
+
+      let startTime = performance.now();
+      let lastFrame = startTime;
+      let readyFired = false;
+      let idleTimer = null;
+
+      const WORD_CHARS = 'Antigravity'.split('');
+      const ptr = { active: false, localX: 0, localY: 0, sx: 0, sy: 0 };
+      const spring = { x: 0, y: 0, vx: 0, vy: 0, rot: 0, vrot: 0 };
+      const letterSprings = WORD_CHARS.map(() => ({
+        x: 0, y: 0, vx: 0, vy: 0, rot: 0, vrot: 0, glow: 0, localX: 0
+      }));
+      const liftPulses = [];
+      const wordWaveQueue = [];
+      let manualSheenStart = -10;
+
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const smoothstep = (t) => {
+        const x = clamp(t, 0, 1);
+        return x * x * (3 - 2 * x);
+      };
+      const easeOutQuart = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 4);
+      const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+      const easeInOutSine = (t) => -(Math.cos(Math.PI * clamp(t, 0, 1)) - 1) / 2;
+      const easeFluid = (t) => {
+        const x = clamp(t, 0, 1);
+        return x < 0.5
+          ? 2 * x * x * (1.4 - 0.8 * x)
+          : 1 - Math.pow(-2 * x + 2, 3) / 2;
+      };
+
+      function hermite(p0, m0, p1, m1, f) {
+        const f2 = f * f;
+        const f3 = f2 * f;
+        return (2 * f3 - 3 * f2 + 1) * p0 + (f3 - 2 * f2 + f) * m0 + (-2 * f3 + 3 * f2) * p1 + (f3 - f2) * m1;
+      }
+
+      function mapGravityTimeline(u, sTurn) {
+        const x = clamp(u, 0, 1);
+        const uArrest = 0.20;
+        const uLaunch = 0.30;
+        const sLaunch = Math.min(0.85, sTurn + 0.055);
+        const slopeArrest = 0.18;
+        const slopeLaunch = 1.08;
+
+        if (x <= uArrest) {
+          const du = uArrest;
+          return hermite(0, 0.12 * du, sTurn, slopeArrest * du, x / du);
+        }
+        if (x <= uLaunch) {
+          const du = uLaunch - uArrest;
+          return hermite(sTurn, slopeArrest * du, sLaunch, slopeLaunch * du, (x - uArrest) / du);
+        }
+        const du = 1 - uLaunch;
+        return hermite(sLaunch, slopeLaunch * du, 1.0, 0, (x - uLaunch) / du);
+      }
+
+      function evalCubic(seg, t) {
+        const mt = 1 - t;
+        const mt2 = mt * mt;
+        const t2 = t * t;
+        return {
+          x: mt2 * mt * seg[0] + 3 * mt2 * t * seg[2] + 3 * mt * t2 * seg[4] + t2 * t * seg[6],
+          y: mt2 * mt * seg[1] + 3 * mt2 * t * seg[3] + 3 * mt * t2 * seg[5] + t2 * t * seg[7]
+        };
+      }
+
+      function buildArcLengthSpline(segments, lockSegIndex, samplesPerSeg = 96) {
+        const raw = [];
+        let lockRawIdx = 0;
+
+        for (let s = 0; s < segments.length; s++) {
+          if (s === lockSegIndex) lockRawIdx = raw.length;
+          const seg = segments[s];
+          const startI = s === 0 ? 0 : 1;
+          for (let i = startI; i <= samplesPerSeg; i++) {
+            raw.push(evalCubic(seg, i / samplesPerSeg));
+          }
+        }
+        if (lockSegIndex >= segments.length) lockRawIdx = raw.length - 1;
+
+        const cumLen = [0];
+        let nadirIdx = 0;
+        let maxY = -Infinity;
+        for (let i = 0; i < raw.length; i++) {
+          if (i > 0) {
+            cumLen.push(cumLen[i - 1] + Math.hypot(raw[i].x - raw[i - 1].x, raw[i].y - raw[i - 1].y));
+          }
+          if (i < lockRawIdx && raw[i].y > maxY) {
+            maxY = raw[i].y;
+            nadirIdx = i;
+          }
+        }
+        const totalLen = cumLen[cumLen.length - 1] || 1;
+        const sTurn = cumLen[nadirIdx] / totalLen;
+        const sLock = cumLen[lockRawIdx] / totalLen;
+
+        const N = 380;
+        const pts = [];
+        let rawCursor = 0;
+        for (let k = 0; k <= N; k++) {
+          const targetD = (k / N) * totalLen;
+          while (rawCursor < cumLen.length - 2 && cumLen[rawCursor + 1] < targetD) rawCursor++;
+          const d0 = cumLen[rawCursor];
+          const d1 = cumLen[rawCursor + 1];
+          const f = d1 > d0 ? (targetD - d0) / (d1 - d0) : 0;
+          pts.push({
+            x: lerp(raw[rawCursor].x, raw[rawCursor + 1].x, f),
+            y: lerp(raw[rawCursor].y, raw[rawCursor + 1].y, f)
+          });
+        }
+
+        for (let k = 0; k < pts.length; k++) {
+          const prev = pts[Math.max(0, k - 1)];
+          const next = pts[Math.min(pts.length - 1, k + 1)];
+          const tx = next.x - prev.x;
+          const ty = next.y - prev.y;
+          const mag = Math.hypot(tx, ty) || 1;
+          pts[k].nx = -ty / mag;
+          pts[k].ny = tx / mag;
+        }
+        return { pts, sTurn, sLock, totalLen };
+      }
+
+      const SPLINE_HERO = buildArcLengthSpline([
+        [-120, -142,  -120, -64,    -122, 18,     -124, 68],
+        [-124, 68,    -125.6, 108,  -112, 114,    -92, 104],
+        [-92, 104,    -74, 95,      -61.4, 85.8,  -46, 44],
+        [-46, 44,     -32, 6,       -18, -54,      0, -54],
+        [0, -54,       18, -54,      32, 6,        46, 44]
+      ], 3);
+
+      const SPLINE_COUNTER = buildArcLengthSpline([
+        [120, -132,    120, -56,     122, 20,      124, 68],
+        [124, 68,      125.5, 104,   112, 114,     92, 104],
+        [92, 104,      74, 95,       61.4, 85.8,   46, 44],
+        [46, 44,       32, 6,        18, -54,      0, -54],
+        [0, -54,      -18, -54,     -32, 6,       -46, 44]
+      ], 3);
+
+      const SPLINE_VAULT = buildArcLengthSpline([
+        [0, -142,      0, -68,       0, 14,        0, 74],
+        [0, 74,        0, 106,      -22, 116,     -42, 92],
+        [-42, 92,     -57, 74,      -38, 32,      -24, 18],
+        [-24, 18,     -10, 4,        10, 4,        24, 18]
+      ], 3);
+
+      const SPLINE_ECHO_L = buildArcLengthSpline([
+        [-172, 102,   -128, 92,     -104, 34,     -84, -18],
+        [-84, -18,    -64, -70,     -26, -78,      0, -54]
+      ], 2);
+
+      const SPLINE_ECHO_R = buildArcLengthSpline([
+        [172, 102,     128, 92,      104, 34,      84, -18],
+        [84, -18,      64, -70,      26, -78,      0, -54]
+      ], 2);
+
+      function sampleSpline(spline, s) {
+        const pts = spline.pts;
+        const maxI = pts.length - 1;
+        const pos = clamp(s, 0, 1) * maxI;
+        const i0 = Math.floor(pos);
+        const i1 = Math.min(maxI, i0 + 1);
+        const f = pos - i0;
+        const a = pts[i0];
+        const b = pts[i1];
+        return {
+          x: lerp(a.x, b.x, f),
+          y: lerp(a.y, b.y, f),
+          nx: lerp(a.nx, b.nx, f),
+          ny: lerp(a.ny, b.ny, f)
+        };
+      }
+
+      function drawTaperedRibbon(spline, sStart, sEnd, widthFn, fillStyle, alpha, glowColor, glowBlur, flexStrength = 0) {
+        if (sEnd - sStart < 0.002 || alpha <= 0.002) return;
+        const steps = Math.max(36, Math.ceil((sEnd - sStart) * 240));
+        const leftPts = [];
+        const rightPts = [];
+
+        for (let i = 0; i <= steps; i++) {
+          const u = 0.5 * (1 - Math.cos((Math.PI * i) / steps));
+          const s = lerp(sStart, sEnd, u);
+          const p = sampleSpline(spline, s);
+          let px = p.x;
+          let py = p.y;
+
+          if (flexStrength > 0.001) {
+            const dx = px - ptr.sx;
+            const dy = py - ptr.sy;
+            const d2 = dx * dx + dy * dy;
+            const radius = 96;
+            if (d2 < radius * radius && d2 > 0.25) {
+              const d = Math.sqrt(d2);
+              const env = Math.pow(1 - d / radius, 2);
+              const push = env * 6.8 * flexStrength;
+              px += (dx / d) * push;
+              py += (dy / d) * push;
+            }
+          }
+
+          const halfW = widthFn(u, s) * 0.5;
+          leftPts.push({ x: px + p.nx * halfW, y: py + p.ny * halfW });
+          rightPts.push({ x: px - p.nx * halfW, y: py - p.ny * halfW });
+        }
+
+        ctx.save();
+        ctx.globalAlpha = clamp(alpha, 0, 1);
+        ctx.fillStyle = fillStyle;
+        if (glowBlur > 0) {
+          ctx.shadowColor = glowColor;
+          ctx.shadowBlur = glowBlur;
+        }
+        ctx.beginPath();
+        ctx.moveTo(leftPts[0].x, leftPts[0].y);
+        for (let i = 1; i < leftPts.length; i++) ctx.lineTo(leftPts[i].x, leftPts[i].y);
+        for (let i = rightPts.length - 1; i >= 0; i--) ctx.lineTo(rightPts[i].x, rightPts[i].y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawGravityHorizon(theme, t) {
+        if (t < 0.06 || t > 1.38) return;
+        const fadeIn = smoothstep((t - 0.06) / 0.24);
+        const fadeOut = 1 - smoothstep((t - 0.92) / 0.42);
+        const alpha = fadeIn * fadeOut;
+        if (alpha <= 0.002) return;
+
+        let bow = 0;
+        let liftY = 104;
+        if (t < 0.54) {
+          bow = 18 * smoothstep((t - 0.12) / 0.40);
+        } else {
+          const dtSnap = t - 0.54;
+          const snap = 1 - Math.exp(-dtSnap * 7.5) * Math.cos(dtSnap * 14.5);
+          bow = lerp(18, -16, snap);
+          liftY = 104 - easeOutCubic(clamp((t - 0.68) / 0.62, 0, 1)) * 30;
+        }
+
+        const span = lerp(110, 176, easeOutCubic(clamp((t - 0.06) / 0.45, 0, 1)));
+        const grad = ctx.createLinearGradient(-span, liftY, span, liftY);
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(0.22, theme.horizonColor);
+        grad.addColorStop(0.5, theme.sheenColor);
+        grad.addColorStop(0.78, theme.horizonColor);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+
+        ctx.save();
+        ctx.globalAlpha = alpha * (theme.monoline ? 0.62 : 0.78);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = theme.monoline ? 1.25 : 1.5;
+        ctx.lineCap = 'round';
+        if (!theme.monoline) {
+          ctx.shadowColor = theme.glowColor;
+          ctx.shadowBlur = 8;
+        }
+        ctx.beginPath();
+        ctx.moveTo(-span, liftY);
+        ctx.quadraticCurveTo(0, liftY + bow, span, liftY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawLiftPulses(theme, dt) {
+        for (let i = liftPulses.length - 1; i >= 0; i--) {
+          const p = liftPulses[i];
+          p.age += dt;
+          if (p.age >= p.duration) {
+            liftPulses.splice(i, 1);
+            continue;
+          }
+          const k = p.age / p.duration;
+          const ease = easeOutCubic(k);
+          const alpha = Math.pow(1 - k, 1.75) * 0.58;
+          const s = lerp(1.0, 1.24, ease);
+          const dy = -28 * ease;
+
+          ctx.save();
+          ctx.translate(0, dy);
+          ctx.scale(s, s);
+          drawTaperedRibbon(
+            SPLINE_HERO,
+            SPLINE_HERO.sLock,
+            1.0,
+            (u) => lerp(2.4, 0.8, ease) * Math.pow(Math.sin(u * Math.PI), 0.35),
+            theme.pulseColor,
+            alpha,
+            theme.glowColor,
+            theme.monoline ? 0 : 8
+          );
+          ctx.restore();
+        }
+      }
+
+      function makeGradient(stops, x0, y0, x1, y1) {
+        const g = ctx.createLinearGradient(x0, y0, x1, y1);
+        const last = Math.max(1, stops.length - 1);
+        stops.forEach((c, idx) => g.addColorStop(idx / last, c));
+        return g;
+      }
+
+      function bumpDockActivity() {
+        if (minimalMode) return;
+        dock.classList.remove('idle');
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => dock.classList.add('idle'), 3600);
+      }
+
+      function applyTheme(name) {
+        const resolved = themeAliases[name] || name;
+        if (!THEMES[resolved]) return;
+        activeThemeKey = resolved;
+        const th = THEMES[resolved];
+        document.body.style.background = th.bg;
+        dock.classList.toggle('light', th.isLight);
+        modeBtns.forEach((b) => b.classList.toggle('active', b.dataset.mode === resolved));
+      }
+
+      function ensureAudio() {
+        if (!audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return null;
+          audioCtx = new AC();
+        }
+        if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+        return audioCtx;
+      }
+
+      function playMinimalChime() {
+        if (!soundEnabled) return;
+        const ac = ensureAudio();
+        if (!ac) return;
+        const now = ac.currentTime + 0.03;
+
+        const sweep = ac.createOscillator();
+        const sGain = ac.createGain();
+        sweep.type = 'sine';
+        sweep.frequency.setValueAtTime(246.94, now);
+        sweep.frequency.exponentialRampToValueAtTime(164.81, now + 0.52);
+        sweep.frequency.exponentialRampToValueAtTime(329.63, now + 1.45);
+        sGain.gain.setValueAtTime(0.0001, now);
+        sGain.gain.exponentialRampToValueAtTime(0.03, now + 0.25);
+        sGain.gain.exponentialRampToValueAtTime(0.04, now + 0.95);
+        sGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.85);
+        sweep.connect(sGain).connect(ac.destination);
+        sweep.start(now);
+        sweep.stop(now + 1.9);
+
+        [369.99, 554.37, 880.0].forEach((freq, idx) => {
+          const t0 = now + 2.2 + idx * 0.14;
+          const osc = ac.createOscillator();
+          const gain = ac.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, t0);
+          gain.gain.setValueAtTime(0.0001, t0);
+          gain.gain.exponentialRampToValueAtTime(0.035 / (1 + idx * 0.35), t0 + 0.08);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.85);
+          osc.connect(gain).connect(ac.destination);
+          osc.start(t0);
+          osc.stop(t0 + 1.95);
+        });
+      }
+
+      function playLiftPing() {
+        if (!soundEnabled) return;
+        const ac = ensureAudio();
+        if (!ac) return;
+        const now = ac.currentTime;
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(554.37, now);
+        osc.frequency.exponentialRampToValueAtTime(880.0, now + 0.22);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.exponentialRampToValueAtTime(0.04, now + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.72);
+        osc.connect(gain).connect(ac.destination);
+        osc.start(now);
+        osc.stop(now + 0.76);
+      }
+
+      function setSound(on, replayNow = false) {
+        soundEnabled = Boolean(on);
+        btnSound.setAttribute('aria-pressed', String(soundEnabled));
+        btnSound.textContent = soundEnabled ? 'Sound On' : 'Sound Off';
+        btnSound.classList.toggle('active', soundEnabled);
+        if (soundEnabled) {
+          ensureAudio();
+          if (replayNow) replay(true);
+        }
+      }
+
+      function replay(withAudio = true) {
+        root.classList.remove('dismissed');
+        startTime = performance.now();
+        lastFrame = startTime;
+        readyFired = false;
+        liftPulses.length = 0;
+        wordWaveQueue.length = 0;
+        manualSheenStart = -10;
+        spring.x = spring.y = spring.vx = spring.vy = spring.rot = spring.vrot = 0;
+        letterSprings.forEach((ls) => {
+          ls.x = ls.y = ls.vx = ls.vy = ls.rot = ls.vrot = ls.glow = 0;
+        });
+        if (withAudio && soundEnabled) playMinimalChime();
+      }
+
+      function resize() {
+        width = Math.max(320, window.innerWidth);
+        height = Math.max(320, window.innerHeight);
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      function getStageTransform() {
+        const cx = width * 0.5;
+        const cy = height * 0.46;
+        const scale = clamp(Math.min(width / 520, height / 380), 0.78, 1.75);
+        return { cx, cy, scale };
+      }
+
+      function render(now) {
+        const dt = Math.min((now - lastFrame) / 1000, 0.033);
+        lastFrame = now;
+        const t = (now - startTime) / 1000;
+        const theme = THEMES[activeThemeKey];
+        const { cx, cy, scale } = getStageTransform();
+
+        if (t >= 3.65 && !readyFired) {
+          readyFired = true;
+          window.dispatchEvent(new CustomEvent('antigravity:ready', { detail: { theme: activeThemeKey, elapsed: t } }));
+          if (window.chrome && window.chrome.webview) {
+            window.chrome.webview.postMessage('antigravity:ready');
+          }
+        }
+
+        const interBlend = smoothstep((t - 2.95) / 0.85);
+        if (ptr.active && interBlend > 0.01) {
+          ptr.sx += (ptr.localX - ptr.sx) * Math.min(1, dt * 10);
+          ptr.sy += (ptr.localY - ptr.sy) * Math.min(1, dt * 10);
+        }
+
+        let targetX = 0;
+        let targetY = 0;
+        let targetRot = 0;
+        if (ptr.active && interBlend > 0.01) {
+          const dist = Math.hypot(ptr.sx, ptr.sy) + 1;
+          const influence = Math.exp(-(dist * dist) / (165 * 165)) * interBlend;
+          targetX = -(ptr.sx / dist) * 14 * influence;
+          targetY = -(ptr.sy / dist) * 10 * influence;
+          targetRot = clamp(-ptr.sx / 180, -1, 1) * 0.055 * interBlend;
+        }
+
+        spring.vx += ((targetX - spring.x) * 26 - spring.vx * 8.4) * dt;
+        spring.vy += ((targetY - spring.y) * 26 - spring.vy * 8.4) * dt;
+        spring.vrot += ((targetRot - spring.rot) * 24 - spring.vrot * 8.0) * dt;
+        spring.x += spring.vx * dt;
+        spring.y += spring.vy * dt;
+        spring.rot += spring.vrot * dt;
+
+        ctx.fillStyle = theme.bg;
+        ctx.fillRect(0, 0, width, height);
+
+        const auraProg = smoothstep((t - 1.6) / 1.5);
+        if (auraProg > 0.001) {
+          const auraR = Math.max(width, height) * 0.48;
+          const aura = ctx.createRadialGradient(cx + spring.x * 0.5, cy + spring.y * 0.5, 4, cx, cy, auraR);
+          aura.addColorStop(0, theme.bgAura);
+          aura.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.save();
+          ctx.globalAlpha = auraProg;
+          ctx.fillStyle = aura;
+          ctx.fillRect(0, 0, width, height);
+          ctx.restore();
+        }
+
+        const hoverBlend = smoothstep((t - 2.85) / 1.1);
+        const floatY = Math.sin((t - 2.85) * 1.45) * 4.2 * hoverBlend;
+
+        ctx.save();
+        ctx.translate(cx + spring.x * scale, cy + floatY + spring.y * scale);
+        ctx.rotate(spring.rot);
+        ctx.scale(scale, scale);
+
+        const mono = theme.monoline;
+        const lockBlend = smoothstep((t - 2.55) / 0.72);
+        const flexPower = ptr.active ? interBlend : 0;
+
+        drawGravityHorizon(theme, t);
+
+        const echoLHead = easeFluid((t - 0.58) / 1.85);
+        const echoLTail = easeFluid((t - 0.94) / 1.86);
+        if (echoLHead > echoLTail + 0.003) {
+          drawTaperedRibbon(
+            SPLINE_ECHO_L, echoLTail, echoLHead,
+            (u) => 2.0 * Math.pow(Math.sin(u * Math.PI), 0.75),
+            theme.echoColor,
+            (1 - smoothstep((t - 2.40) / 0.45)) * 0.88,
+            theme.glowColor, mono ? 0 : 6
+          );
+        }
+
+        const echoRHead = easeFluid((t - 0.66) / 1.85);
+        const echoRTail = easeFluid((t - 1.02) / 1.86);
+        if (echoRHead > echoRTail + 0.003) {
+          drawTaperedRibbon(
+            SPLINE_ECHO_R, echoRTail, echoRHead,
+            (u) => 1.85 * Math.pow(Math.sin(u * Math.PI), 0.75),
+            theme.echoColor,
+            (1 - smoothstep((t - 2.48) / 0.45)) * 0.84,
+            theme.glowColor, mono ? 0 : 6
+          );
+        }
+
+        const counterHead = mapGravityTimeline((t - 0.08) / 2.75, SPLINE_COUNTER.sTurn);
+        const counterTailRaw = mapGravityTimeline((t - 0.34) / 2.55, SPLINE_COUNTER.sTurn);
+        const counterTail = Math.min(SPLINE_COUNTER.sLock, counterTailRaw * SPLINE_COUNTER.sLock);
+        const counterFade = lerp(0.86, 0.0, smoothstep((t - 2.72) / 0.55));
+        if (counterHead > counterTail + 0.002 && counterFade > 0.005) {
+          const counterGrad = makeGradient(theme.counterGrad, 130, 80, -48, -54);
+          drawTaperedRibbon(
+            SPLINE_COUNTER, counterTail, counterHead,
+            (u, s) => {
+              const fallW = 3.2 * Math.pow(Math.sin(u * Math.PI), 0.65);
+              const flightW = 4.2 * Math.pow(Math.sin(u * Math.PI), 0.58);
+              const archPos = clamp((s - SPLINE_COUNTER.sLock) / (1 - SPLINE_COUNTER.sLock), 0, 1);
+              const archW = mono ? 3.2 : lerp(5.2, 9.6, Math.sin(archPos * Math.PI));
+              const wPre = lerp(fallW, flightW, smoothstep((s - SPLINE_COUNTER.sTurn) / 0.14));
+              return lerp(wPre, archW * 0.85, smoothstep((s - SPLINE_COUNTER.sLock + 0.05) / 0.12));
+            },
+            counterGrad, counterFade, theme.glowColor, mono ? 2 : 10
+          );
+        }
+
+        const heroHead = mapGravityTimeline(t / 2.82, SPLINE_HERO.sTurn);
+        const heroTailRaw = mapGravityTimeline((t - 0.28) / 2.60, SPLINE_HERO.sTurn);
+        const heroTail = Math.min(SPLINE_HERO.sLock, heroTailRaw * SPLINE_HERO.sLock);
+        if (heroHead > heroTail + 0.002) {
+          const gShift = ptr.active ? clamp(ptr.sx * 0.25, -24, 24) * interBlend : 0;
+          const heroGrad = makeGradient(theme.heroGrad, -54 + gShift, 48, 54 + gShift, -46);
+          drawTaperedRibbon(
+            SPLINE_HERO, heroTail, heroHead,
+            (u, s) => {
+              const sL = SPLINE_HERO.sLock;
+              const archPos = clamp((s - sL) / (1 - sL), 0, 1);
+              const crestBell = Math.sin(archPos * Math.PI);
+              const endRound = Math.pow(Math.sin(clamp(u, 0, 1) * Math.PI), 0.22);
+              const lockedW = mono
+                ? (3.6 + 1.4 * crestBell) * endRound
+                : (5.8 + 5.6 * Math.pow(crestBell, 0.85)) * endRound;
+              const fallW = 3.4 * Math.pow(Math.sin(u * Math.PI), 0.65);
+              const flightW = 4.6 * Math.pow(Math.sin(u * Math.PI), 0.55);
+              const wPre = lerp(fallW, flightW, smoothstep((s - SPLINE_HERO.sTurn) / 0.14));
+              const inArch = smoothstep((s - sL + 0.05) / 0.12);
+              return lerp(wPre, lockedW, Math.max(inArch, lockBlend));
+            },
+            heroGrad, 1.0, theme.glowColor, mono ? 4 : 15, flexPower
+          );
+        }
+
+        const vaultHead = mapGravityTimeline((t - 0.04) / 2.88, SPLINE_VAULT.sTurn);
+        const vaultTailRaw = mapGravityTimeline((t - 0.30) / 2.66, SPLINE_VAULT.sTurn);
+        const vaultTail = Math.min(SPLINE_VAULT.sLock, vaultTailRaw * SPLINE_VAULT.sLock);
+        if (vaultHead > vaultTail + 0.002) {
+          const vaultGrad = makeGradient(theme.vaultGrad, -28, 20, 28, 6);
+          drawTaperedRibbon(
+            SPLINE_VAULT, vaultTail, vaultHead,
+            (u, s) => {
+              const sL = SPLINE_VAULT.sLock;
+              const arcPos = clamp((s - sL) / (1 - sL), 0, 1);
+              const endRound = Math.pow(Math.sin(clamp(u, 0, 1) * Math.PI), 0.28);
+              const lockedW = mono
+                ? (2.6 + 0.8 * Math.sin(arcPos * Math.PI)) * endRound
+                : (3.4 + 2.4 * Math.sin(arcPos * Math.PI)) * endRound;
+              const fallW = 2.8 * Math.pow(Math.sin(u * Math.PI), 0.68);
+              const flightW = 3.3 * Math.pow(Math.sin(u * Math.PI), 0.62);
+              const wPre = lerp(fallW, flightW, smoothstep((s - SPLINE_VAULT.sTurn) / 0.16));
+              const inArc = smoothstep((s - sL + 0.06) / 0.14);
+              return lerp(wPre, lockedW, Math.max(inArc, lockBlend));
+            },
+            vaultGrad, 0.96, theme.glowColor, mono ? 2 : 10, flexPower * 0.85
+          );
+        }
+
+        drawLiftPulses(theme, dt);
+
+        const manualWindow = (t - manualSheenStart) / 0.95;
+        const autoWindow = t < 4.2 ? (t - 2.98) / 1.02 : ((t - 4.2) % 5.8) / 1.1;
+        const activeWindow = (manualWindow >= 0 && manualWindow <= 1) ? manualWindow : autoWindow;
+        if (activeWindow >= 0 && activeWindow <= 1 && (t >= 2.98 || manualWindow >= 0)) {
+          const sL = SPLINE_HERO.sLock;
+          const centerS = lerp(sL, 1.0, easeInOutSine(activeWindow));
+          const span = 0.14 * (1 - sL);
+          const segA = Math.max(sL, centerS - span);
+          const segB = Math.min(1.0, centerS + span);
+          const sheenAlpha = Math.sin(activeWindow * Math.PI) * (mono ? 0.55 : 0.72);
+          drawTaperedRibbon(
+            SPLINE_HERO, segA, segB,
+            (u) => (mono ? 2.6 : 5.4) * Math.pow(Math.sin(u * Math.PI), 0.9),
+            theme.sheenColor, sheenAlpha, theme.sheenColor, mono ? 4 : 12, flexPower
+          );
+        }
+
+        ctx.restore();
+
+        if (t > 3.02) {
+          const tp = easeOutQuart((t - 3.02) / 0.95);
+          const wordInterBlend = smoothstep((t - 3.32) / 0.65);
+          const fontSize = Math.round(clamp(21 * scale, 18, 34));
+          const wordBaseYLocal = 82;
+
+          ctx.save();
+          ctx.font = `500 ${fontSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+
+          const tracking = lerp(4.6, 2.4, tp) * scale;
+          const widths = WORD_CHARS.map((c) => ctx.measureText(c).width);
+          const totalW = widths.reduce((a, b) => a + b, 0) + tracking * (WORD_CHARS.length - 1);
+          let cursorX = -totalW / 2;
+
+          for (let i = 0; i < WORD_CHARS.length; i++) {
+            const ls = letterSprings[i];
+            const lxLocal = (cursorX + widths[i] / 2) / scale;
+            ls.localX = lxLocal;
+            cursorX += widths[i] + tracking;
+
+            let ltx = 0;
+            let lty = 0;
+            let ltrot = 0;
+            let targetGlow = 0;
+
+            if (ptr.active && wordInterBlend > 0.01) {
+              const dx = lxLocal - ptr.sx;
+              const dy = wordBaseYLocal - ptr.sy;
+              const dist = Math.hypot(dx, dy);
+              const radius = 82;
+              if (dist < radius) {
+                const env = Math.pow(1 - dist / radius, 2) * wordInterBlend;
+                const invD = dist > 0.5 ? 1 / dist : 0;
+                ltx = dx * invD * 8.0 * env;
+                lty = (dy * invD * 7.5 - 4.0) * env;
+                ltrot = clamp(dx / 38, -1, 1) * 0.14 * env;
+                targetGlow = env;
+              }
+            }
+
+            for (let w = wordWaveQueue.length - 1; w >= 0; w--) {
+              const wave = wordWaveQueue[w];
+              if (!wave.hit[i] && t >= wave.startTime + Math.abs(lxLocal - wave.originX) * 0.0026) {
+                wave.hit[i] = true;
+                const proximity = Math.exp(-Math.pow((lxLocal - wave.originX) / 120, 2));
+                ls.vy -= (48 + 26 * proximity);
+                ls.vrot += clamp((lxLocal - wave.originX) / 90, -1, 1) * 0.65;
+                ls.glow = Math.max(ls.glow, 0.85);
+              }
+            }
+
+            ls.vx += ((ltx - ls.x) * 38 - ls.vx * 9.2) * dt;
+            ls.vy += ((lty - ls.y) * 38 - ls.vy * 9.2) * dt;
+            ls.vrot += ((ltrot - ls.rot) * 34 - ls.vrot * 8.6) * dt;
+            ls.x += ls.vx * dt;
+            ls.y += ls.vy * dt;
+            ls.rot += ls.vrot * dt;
+            ls.glow += (targetGlow - ls.glow) * Math.min(1, dt * 8);
+          }
+
+          for (let w = wordWaveQueue.length - 1; w >= 0; w--) {
+            if (wordWaveQueue[w].hit.every(Boolean)) wordWaveQueue.splice(w, 1);
+          }
+
+          const baseCenterX = cx + spring.x * scale * 0.25;
+          const baseCenterY = cy + wordBaseYLocal * scale + floatY * 0.35 + spring.y * scale * 0.22 + (1 - tp) * 8;
+
+          for (const p of liftPulses) {
+            const k = p.age / p.duration;
+            if (k >= 1) continue;
+            const ease = easeOutCubic(k);
+            const echoAlpha = Math.pow(1 - k, 1.8) * 0.34 * tp;
+            if (echoAlpha <= 0.004) continue;
+            ctx.save();
+            ctx.translate(baseCenterX, baseCenterY - 20 * ease * scale);
+            ctx.scale(lerp(1.0, 1.07, ease), lerp(1.0, 1.07, ease));
+            ctx.globalAlpha = echoAlpha;
+            ctx.fillStyle = theme.pulseColor;
+            for (let i = 0; i < WORD_CHARS.length; i++) {
+              ctx.fillText(WORD_CHARS[i], letterSprings[i].localX * scale, 0);
+            }
+            ctx.restore();
+          }
+
+          const hasWordSheen = activeWindow >= 0 && activeWindow <= 1 && (t >= 2.98 || manualWindow >= 0);
+          const sheenX = hasWordSheen ? lerp(-totalW * 0.72, totalW * 0.72, easeInOutSine(activeWindow)) : 0;
+
+          ctx.save();
+          ctx.translate(baseCenterX, baseCenterY);
+          for (let i = 0; i < WORD_CHARS.length; i++) {
+            const ls = letterSprings[i];
+            const drawX = (ls.localX + ls.x) * scale;
+            const drawY = ls.y * scale;
+            ctx.save();
+            ctx.translate(drawX, drawY);
+            ctx.rotate(ls.rot);
+            ctx.globalAlpha = tp;
+
+            let letterFill = theme.wordColor;
+            if (hasWordSheen) {
+              const relSx = sheenX - drawX;
+              if (Math.abs(relSx) < 70) {
+                const lg = ctx.createLinearGradient(relSx - 48, -14, relSx + 48, 14);
+                lg.addColorStop(0, theme.wordColor);
+                lg.addColorStop(0.5, theme.sheenColor);
+                lg.addColorStop(1, theme.wordColor);
+                letterFill = lg;
+              }
+            }
+            ctx.fillStyle = letterFill;
+            if (ls.glow > 0.04) {
+              ctx.shadowColor = mono ? theme.sheenColor : theme.pulseColor;
+              ctx.shadowBlur = ls.glow * (mono ? 8 : 14);
+            }
+            ctx.fillText(WORD_CHARS[i], 0, 0);
+            ctx.restore();
+          }
+          ctx.restore();
+          ctx.restore();
+        }
+
+        requestAnimationFrame(render);
+      }
+
+      function updatePointer(clientX, clientY) {
+        const { cx, cy, scale } = getStageTransform();
+        ptr.localX = (clientX - cx) / scale;
+        ptr.localY = (clientY - cy) / scale;
+        if (!ptr.active) {
+          ptr.sx = ptr.localX;
+          ptr.sy = ptr.localY;
+        }
+        ptr.active = true;
+      }
+
+      canvas.addEventListener('pointermove', (e) => {
+        updatePointer(e.clientX, e.clientY);
+        bumpDockActivity();
+      });
+      canvas.addEventListener('pointerleave', () => { ptr.active = false; });
+      canvas.addEventListener('pointerdown', (e) => {
+        updatePointer(e.clientX, e.clientY);
+        bumpDockActivity();
+        const t = (performance.now() - startTime) / 1000;
+        if (t >= 2.85) {
+          liftPulses.push({ age: 0, duration: 1.15 });
+          wordWaveQueue.push({
+            startTime: t,
+            originX: ptr.sx,
+            hit: WORD_CHARS.map(() => false)
+          });
+          spring.vy -= 46;
+          manualSheenStart = t;
+          playLiftPing();
+        }
+      });
+      canvas.addEventListener('dblclick', () => { bumpDockActivity(); replay(true); });
+
+      btnReplay.addEventListener('click', () => { bumpDockActivity(); replay(true); });
+      btnSound.addEventListener('click', () => { bumpDockActivity(); setSound(!soundEnabled, !soundEnabled); });
+      modeBtns.forEach((b) => b.addEventListener('click', () => { bumpDockActivity(); applyTheme(b.dataset.mode); }));
+      btnFullscreen.addEventListener('click', () => {
+        bumpDockActivity();
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+        else document.exitFullscreen?.().catch(() => {});
+      });
+      document.addEventListener('fullscreenchange', () => {
+        btnFullscreen.textContent = document.fullscreenElement ? 'Exit Full' : 'Fullscreen';
+      });
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && window.chrome && window.chrome.webview) {
+          window.chrome.webview.postMessage('antigravity:skip');
+        } else if (e.code === 'Space' || e.key === 'r' || e.key === 'R') { e.preventDefault(); replay(true); }
+        else if (e.key === 'm' || e.key === 'M') setSound(!soundEnabled, false);
+        else if (e.key === '1') applyTheme('obsidian');
+        else if (e.key === '2') applyTheme('porcelain');
+        else if (e.key === '3') applyTheme('monolineDark');
+        else if (e.key === '4') applyTheme('monolineLight');
+        else if (e.key === 'f' || e.key === 'F') btnFullscreen.click();
+      });
+      window.addEventListener('resize', resize);
+
+      window.AntigravityBoot = {
+        replay: () => replay(true),
+        setTheme: (name) => applyTheme(name),
+        setSound: (on) => setSound(on, false),
+        dismiss: () => root.classList.add('dismissed')
+      };
+
+      applyTheme(activeThemeKey);
+      if (soundParam) setSound(true, false);
+      resize();
+      replay(soundParam);
+      bumpDockActivity();
+      requestAnimationFrame(render);
+    })();
+  </script>
+</body>
+</html>
