@@ -167,7 +167,18 @@
           glowColor: 'rgba(110, 175, 255, 0.34)',
           sheenColor: 'rgba(255, 255, 255, 0.92)',
           wordColor: 'rgba(248, 250, 252, 0.92)',
-          monoline: false
+          monoline: false,
+          particles: true,
+          particleStops: [
+            [0.00, [96, 165, 250]],
+            [0.34, [125, 211, 252]],
+            [0.56, [155, 135, 245]],
+            [0.76, [240, 106, 134]],
+            [0.90, [247, 155, 92]],
+            [1.00, [96, 165, 250]]
+          ],
+          particleAlphaMax: 0.78,
+          particleIdleAlpha: 0.13
         },
         porcelain: {
           isLight: true,
@@ -182,7 +193,18 @@
           glowColor: 'rgba(37, 99, 235, 0.16)',
           sheenColor: 'rgba(255, 255, 255, 0.9)',
           wordColor: 'rgba(15, 23, 42, 0.88)',
-          monoline: false
+          monoline: false,
+          particles: true,
+          particleStops: [
+            [0.00, [59, 111, 245]],
+            [0.34, [74, 134, 250]],
+            [0.56, [120, 88, 242]],
+            [0.76, [214, 70, 92]],
+            [0.90, [230, 122, 62]],
+            [1.00, [59, 111, 245]]
+          ],
+          particleAlphaMax: 0.86,
+          particleIdleAlpha: 0.17
         },
         monolineDark: {
           isLight: false,
@@ -197,7 +219,8 @@
           glowColor: 'rgba(255, 255, 255, 0.22)',
           sheenColor: 'rgba(255, 255, 255, 0.95)',
           wordColor: 'rgba(255, 255, 255, 0.88)',
-          monoline: true
+          monoline: true,
+          particles: false
         },
         monolineLight: {
           isLight: true,
@@ -212,7 +235,8 @@
           glowColor: 'rgba(15, 23, 42, 0.08)',
           sheenColor: 'rgba(255, 255, 255, 0.85)',
           wordColor: 'rgba(15, 23, 42, 0.88)',
-          monoline: true
+          monoline: true,
+          particles: false
         }
       };
 
@@ -256,13 +280,18 @@
       let idleTimer = null;
 
       const WORD_CHARS = 'Antigravity'.split('');
-      const ptr = { active: false, localX: 0, localY: 0, sx: 0, sy: 0 };
+      const ptr = { active: false, localX: 0, localY: 0, sx: 0, sy: 0, screenX: 640, screenY: 360 };
       const spring = { x: 0, y: 0, vx: 0, vy: 0, rot: 0, vrot: 0 };
       const letterSprings = WORD_CHARS.map(() => ({
         x: 0, y: 0, vx: 0, vy: 0, rot: 0, vrot: 0, glow: 0, localX: 0
       }));
       const liftPulses = [];
       const wordWaveQueue = [];
+      const ringShockwaves = [];
+      let fieldParticles = [];
+      const ringFocus = { x: 640, y: 360, initialized: false };
+      let lastFieldW = 0;
+      let lastFieldH = 0;
       let manualSheenStart = -10;
 
       const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -545,6 +574,145 @@
         }
       }
 
+      function hash2D(ix, iy) {
+        const s = Math.sin(ix * 127.1 + iy * 311.7) * 43758.5453123;
+        return s - Math.floor(s);
+      }
+
+      function buildParticleField() {
+        const targetCount = clamp(Math.round((width * height) / 2150), 170, 520);
+        const spacing = Math.sqrt((width * height) / targetCount);
+        const cols = Math.ceil(width / spacing) + 2;
+        const rows = Math.ceil(height / spacing) + 2;
+        const pts = [];
+        for (let r = -1; r < rows; r++) {
+          const rowShift = (r & 1) ? spacing * 0.5 : 0;
+          for (let c = -1; c < cols; c++) {
+            const jx = (hash2D(c * 1.3 + 7, r * 2.1 + 3) - 0.5) * spacing * 0.72;
+            const jy = (hash2D(c * 2.7 + 19, r * 1.7 + 11) - 0.5) * spacing * 0.72;
+            const bx = c * spacing + rowShift + jx;
+            const by = r * spacing + jy;
+            if (bx < -20 || bx > width + 20 || by < -20 || by > height + 20) continue;
+            pts.push({
+              bx,
+              by,
+              seed: hash2D(c * 3.1 + 5, r * 4.3 + 2) * Math.PI * 2,
+              sizeMul: 0.78 + hash2D(c * 5.7 + 1, r * 1.9 + 9) * 0.48
+            });
+          }
+        }
+        fieldParticles = pts;
+        lastFieldW = width;
+        lastFieldH = height;
+        if (!ringFocus.initialized) {
+          ringFocus.x = width * 0.5;
+          ringFocus.y = height * 0.47;
+          ringFocus.initialized = true;
+        }
+      }
+
+      function sampleAngularColor(normAngle, stops) {
+        const a = ((normAngle % 1) + 1) % 1;
+        for (let i = 0; i < stops.length - 1; i++) {
+          const [t0, c0] = stops[i];
+          const [t1, c1] = stops[i + 1];
+          if (a >= t0 && a <= t1) {
+            const f = t1 > t0 ? (a - t0) / (t1 - t0) : 0;
+            const r = Math.round(lerp(c0[0], c1[0], f));
+            const g = Math.round(lerp(c0[1], c1[1], f));
+            const b = Math.round(lerp(c0[2], c1[2], f));
+            return `${r},${g},${b}`;
+          }
+        }
+        const c = stops[0][1];
+        return `${c[0]},${c[1]},${c[2]}`;
+      }
+
+      function drawAntigravityParticles(theme, dt, t, cx, cy, masterAlpha) {
+        if (!theme.particles || t < 3.02 || masterAlpha <= 0.004 || fieldParticles.length === 0) return;
+
+        const idleTargetX = cx + Math.sin(t * 0.42) * width * 0.09;
+        const idleTargetY = cy + Math.cos(t * 0.31) * height * 0.07;
+        const targetFX = ptr.active ? ptr.screenX : idleTargetX;
+        const targetFY = ptr.active ? ptr.screenY : idleTargetY;
+        const chase = Math.min(1, dt * (ptr.active ? 4.4 : 2.2));
+        ringFocus.x += (targetFX - ringFocus.x) * chase;
+        ringFocus.y += (targetFY - ringFocus.y) * chase;
+
+        for (let i = ringShockwaves.length - 1; i >= 0; i--) {
+          ringShockwaves[i].age += dt;
+          if (ringShockwaves[i].age >= ringShockwaves[i].duration) {
+            ringShockwaves.splice(i, 1);
+          }
+        }
+
+        const minDim = Math.min(width, height);
+        const maxDist = Math.hypot(width * 0.5, height * 0.5) || 1;
+        const ringR0 = minDim * 0.39;
+        const ringSigma = ringR0 * 0.46;
+        const eyeInner = ringR0 * 0.36;
+        const eyeOuter = ringR0 * 0.72;
+        const colorSpin = t * 0.032;
+
+        ctx.save();
+        ctx.lineCap = 'round';
+
+        for (let i = 0; i < fieldParticles.length; i++) {
+          const fp = fieldParticles[i];
+          const distFromCenter = Math.hypot(fp.bx - cx, fp.by - cy) / maxDist;
+          const reveal = smoothstep((t - 3.04 - distFromCenter * 0.54) / 0.75);
+          if (reveal <= 0.005) continue;
+
+          const dx = fp.bx - ringFocus.x;
+          const dy = fp.by - ringFocus.y;
+          const dist = Math.hypot(dx, dy) + 0.001;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          const theta = Math.atan2(dy, dx);
+
+          const rEff = ringR0 + Math.sin(theta * 2 + t * 0.85) * (minDim * 0.03) + Math.cos(theta * 3 - t * 0.55) * (minDim * 0.016);
+          const dRing = (dist - rEff) / ringSigma;
+          const band = Math.exp(-dRing * dRing);
+          const eyeClear = smoothstep((dist - eyeInner) / (eyeOuter - eyeInner));
+
+          let waveBoost = 0;
+          for (let w = 0; w < ringShockwaves.length; w++) {
+            const sw = ringShockwaves[w];
+            const prog = sw.age / sw.duration;
+            const waveR = prog * maxDist * 1.15;
+            const dW = Math.hypot(fp.bx - sw.x, fp.by - sw.y) - waveR;
+            const env = Math.exp(-(dW * dW) / (58 * 58)) * (1 - prog);
+            waveBoost = Math.max(waveBoost, env);
+          }
+
+          const energy = clamp(band * eyeClear + waveBoost * 0.75 * eyeClear, 0, 1);
+          const push = (band * 15 + waveBoost * 13) * eyeClear;
+          const driftX = Math.sin(t * 0.95 + fp.seed) * 2.6;
+          const driftY = Math.cos(t * 0.82 + fp.seed * 1.3) * 2.6;
+          const px = fp.bx + ux * push + driftX;
+          const py = fp.by + uy * push + driftY;
+
+          // Keep central emblem & Antigravity wordmark area crisp and unobstructed
+          const emblemClear = smoothstep((Math.hypot(px - cx, py - (cy + 16)) - minDim * 0.22) / (minDim * 0.20));
+          const alpha = lerp(theme.particleIdleAlpha, theme.particleAlphaMax, energy) * reveal * masterAlpha * lerp(0.16, 1.0, emblemClear);
+          if (alpha <= 0.015) continue;
+
+          const halfLen = lerp(0.65, 3.6, energy) * fp.sizeMul;
+          const thick = lerp(1.45, 2.2, energy) * fp.sizeMul;
+          const normAngle = (theta + Math.PI) / (Math.PI * 2) + colorSpin;
+          const rgb = sampleAngularColor(normAngle, theme.particleStops);
+
+          ctx.strokeStyle = `rgba(${rgb},${alpha.toFixed(3)})`;
+          ctx.lineWidth = thick;
+          ctx.beginPath();
+          ctx.moveTo(px - ux * halfLen, py - uy * halfLen);
+          ctx.lineTo(px + ux * halfLen, py + uy * halfLen);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+
       function makeGradient(stops, x0, y0, x1, y1) {
         const g = ctx.createLinearGradient(x0, y0, x1, y1);
         const last = Math.max(1, stops.length - 1);
@@ -666,6 +834,7 @@
         lastWaitingEchoTime = 0;
         liftPulses.length = 0;
         wordWaveQueue.length = 0;
+        ringShockwaves.length = 0;
         manualSheenStart = -10;
         spring.x = spring.y = spring.vx = spring.vy = spring.rot = spring.vrot = 0;
         letterSprings.forEach((ls) => {
@@ -681,6 +850,9 @@
         canvas.width = Math.round(width * dpr);
         canvas.height = Math.round(height * dpr);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (Math.abs(width - lastFieldW) >= 8 || Math.abs(height - lastFieldH) >= 8 || fieldParticles.length === 0) {
+          buildParticleField();
+        }
       }
 
       function getStageTransform() {
@@ -785,6 +957,9 @@
           ctx.fillRect(0, 0, width, height);
           ctx.restore();
         }
+
+        // Post-boot Antigravity radial capsule halo (Obsidian & Porcelain only; Mono stays pure lines)
+        drawAntigravityParticles(theme, dt, t, cx, cy, cycleFadeOut);
 
         const hoverBlend = smoothstep((t - 2.85) / 1.1);
         const floatY = Math.sin((t - 2.85) * 1.45) * 4.2 * hoverBlend;
@@ -1051,6 +1226,8 @@
 
       function updatePointer(clientX, clientY) {
         const { cx, cy, scale } = getStageTransform();
+        ptr.screenX = clientX;
+        ptr.screenY = clientY;
         ptr.localX = (clientX - cx) / scale;
         ptr.localY = (clientY - cy) / scale;
         if (!ptr.active) {
@@ -1071,6 +1248,7 @@
         const t = (performance.now() - startTime) / 1000;
         if (t >= 2.85) {
           liftPulses.push({ age: 0, duration: 1.15 });
+          ringShockwaves.push({ x: ptr.screenX, y: ptr.screenY, age: 0, duration: 1.15 });
           wordWaveQueue.push({
             startTime: t,
             originX: ptr.sx,

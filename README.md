@@ -7,7 +7,7 @@ A zero-dependency HTML5 Canvas boot animation inspired by minimalist fluid line 
 - **`index.html`** — **Minimalist Fluid-Line Edition (Default)**
   - Pure negative space (Obsidian / Porcelain / Mono Dark / Mono Light) with five strictly `C¹`-continuous, arc-length-parameterized variable-width ribbons.
   - **1s Anti-Gravity Prelude**: three lines accelerate downward under gravity, bending a single hairline horizon; at the nadir they arrest weightlessly in mid-air while the horizon elastically snaps upward, inverting and launching the exact same lines into the converged Antigravity Arch and wordmark.
-  - **Post-Boot Interaction**: critically-damped zero-G spring repulsion, subtle elastic ribbon flex, per-letter buoyant hover & tilt on `Antigravity`, and single-click rising echo pulses with synchronized satin sheen sweep.
+  - **Post-Boot Interaction & Antigravity Particle Halo**: critically-damped zero-G spring repulsion, subtle elastic ribbon flex, per-letter buoyant hover & tilt on `Antigravity`, single-click rising echo pulses with synchronized satin sheen sweep, plus an Antigravity-site-inspired radial micro-capsule particle halo that blooms smoothly after convergence on **Obsidian (#1)** and **Porcelain (#2)** (while **Mono (#3)** stays pure single-line minimalism).
   - **Procedural Audio**: optional Web Audio API glassy harmonic chime (muted by default).
 - **`v1-cosmos.html`** — **Cosmic Prism Edition (v1 Preserved)**
   - Deep-space warped gravity grid, particle buoyancy physics, 3D orbital halo, and interactive pulse field (Cosmos / Studio / Warp).
